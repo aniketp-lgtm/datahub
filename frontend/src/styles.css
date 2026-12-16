@@ -133,3 +133,9 @@ pre.preview{white-space:pre-wrap;word-break:break-word;margin:0;font:inherit;fon
 .drop{border:2px dashed var(--line);border-radius:12px;padding:16px 18px}
 .drop.over{border-color:var(--accent);background:var(--accent-soft)}
 code.link{display:block;word-break:break-all;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:8px 10px;font-size:12px;user-select:all}
+.btn.folder{height:48px;gap:10px}
+.t-folder{background:var(--bg);color:var(--muted);border:1px solid var(--line);width:32px;height:32px}
+.finding{display:flex;flex-direction:column;gap:10px;padding:16px 18px;border-bottom:1px solid var(--line)}
+.finding:last-child{border-bottom:none}
+.diff{font-size:13px;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.diff th,.diff td{padding:7px 10px}

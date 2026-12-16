@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 
 from sqlalchemy import (BigInteger, Boolean, CheckConstraint, Computed, DateTime, ForeignKey, Index, Integer,
                         String, Text, UniqueConstraint)
-from sqlalchemy.dialects.postgresql import TSVECTOR, UUID
+from sqlalchemy.dialects.postgresql import ARRAY, TSVECTOR, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .db import Base
@@ -96,6 +96,7 @@ class AccessRequest(Base):
     __table_args__ = (
         CheckConstraint("level in ('view', 'upload')", name="ck_request_level"),
         CheckConstraint("status in ('pending', 'approved', 'declined')", name="ck_request_status"),
+        Index("uq_request_pending", "user_id", "project_id", unique=True, postgresql_where="status = 'pending'"),
     )
 
 
@@ -105,6 +106,7 @@ class Folder(Base):
     project_id: Mapped[uuid.UUID] = fk("projects.id", ondelete="CASCADE", index=True)
     parent_id: Mapped[uuid.UUID | None] = fk("folders.id", nullable=True, ondelete="CASCADE")
     name: Mapped[str] = mapped_column(String(200))
+    created_by: Mapped[uuid.UUID | None] = fk("users.id", nullable=True)
 
 
 class File(Base):
@@ -128,6 +130,7 @@ class File(Base):
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     deleted_by: Mapped[uuid.UUID | None] = fk("users.id", nullable=True)
     extracted_text: Mapped[str | None] = mapped_column(Text)
+    text_sketch = mapped_column(ARRAY(BigInteger))  # fingerprint of the text, for "similar content" checks
     search_vector = mapped_column(
         TSVECTOR, Computed("to_tsvector('english', name || ' ' || coalesce(extracted_text, ''))", persisted=True))
     project: Mapped[Project] = relationship()
@@ -138,6 +141,9 @@ class File(Base):
         CheckConstraint(in_list("file_type", FILE_TYPES), name="ck_files_type"),
         CheckConstraint(in_list("status", FILE_STATUSES), name="ck_files_status"),
         Index("ix_files_search", "search_vector", postgresql_using="gin"),
+        # The same content cannot be live twice in one project, even if two uploads arrive together.
+        Index("uq_files_project_checksum", "project_id", "checksum", unique=True,
+              postgresql_where="deleted_at IS NULL AND status <> 'rejected'"),
     )
 
 
@@ -165,6 +171,44 @@ class FileTag(Base):
     __tablename__ = "file_tags"
     file_id: Mapped[uuid.UUID] = fk("files.id", primary_key=True, ondelete="CASCADE")
     tag_id: Mapped[uuid.UUID] = fk("tags.id", primary_key=True, ondelete="CASCADE")
+
+
+class FileRow(Base):
+    """Fingerprints of spreadsheet rows (never the values), used for row-level duplicate checks."""
+    __tablename__ = "file_rows"
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    file_id: Mapped[uuid.UUID] = fk("files.id", ondelete="CASCADE", index=True)
+    sheet: Mapped[str] = mapped_column(String(200))
+    row_no: Mapped[int] = mapped_column(Integer)
+    header_hash: Mapped[str] = mapped_column(String(32))
+    row_hash: Mapped[str] = mapped_column(String(32))
+    __table_args__ = (Index("ix_file_rows_row", "header_hash", "row_hash"),)
+
+
+FINDING_KINDS = ("similar_content", "repeated_rows", "row_overlap", "row_conflict")
+
+
+class DuplicateFinding(Base):
+    """A possible duplicate that a person has to decide on. Nothing is removed automatically."""
+    __tablename__ = "duplicate_findings"
+    id: Mapped[uuid.UUID] = pk()
+    project_id: Mapped[uuid.UUID] = fk("projects.id", ondelete="CASCADE", index=True)
+    file_id: Mapped[uuid.UUID] = fk("files.id", ondelete="CASCADE", index=True)
+    other_file_id: Mapped[uuid.UUID | None] = fk("files.id", nullable=True, ondelete="CASCADE")
+    kind: Mapped[str] = mapped_column(String(30))
+    count: Mapped[int] = mapped_column(Integer, default=0)
+    total: Mapped[int] = mapped_column(Integer, default=0)
+    detail: Mapped[str] = mapped_column(Text, default="")  # JSON examples
+    status: Mapped[str] = mapped_column(String(20), default="open")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    decided_by: Mapped[uuid.UUID | None] = fk("users.id", nullable=True)
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    file: Mapped[File] = relationship(foreign_keys=[file_id])
+    other_file: Mapped[File | None] = relationship(foreign_keys=[other_file_id])
+    __table_args__ = (
+        CheckConstraint(in_list("kind", FINDING_KINDS), name="ck_finding_kind"),
+        CheckConstraint("status in ('open', 'kept', 'resolved')", name="ck_finding_status"),
+    )
 
 
 class AuditLog(Base):

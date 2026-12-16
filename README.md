@@ -18,16 +18,29 @@ until the move to production hosting.
 - Trash for 30 days with restore; permanent deletion by administrators only
 - Audit log, including refused attempts
 
-Not in phase 1 yet: virus scan and audio transcription (need a paid worker), email sending
-(the administrator is shown the link instead, unless SMTP is configured), folders,
-data-level duplicate checks, the client model and Google Sheets, the AI layer, notifications, preview.
+## Added in phase 2 (so far)
+
+- **Folders** inside a project: create, rename, delete when empty, move files, browse by folder
+- **Duplicate handling.** DataHub detects and asks; it never removes anything on its own.
+  - Same name, different content: the upload stops and asks (new version, keep both, or skip)
+  - Identical content in the same project is refused; in another project you can see, it is mentioned
+  - Documents, slides and PDFs with nearly the same text (about 80% or more) are flagged
+  - Spreadsheets only: rows repeated inside a file, rows already present in another spreadsheet of the
+    project with the same columns, and records whose values differ between two spreadsheets (with examples).
+    Case, spacing, number format and column order are ignored when comparing.
+  - The uploader or a project manager and above decides on the Duplicates page: keep both, or move one to the trash
+- Only row fingerprints are stored for these checks, not a second copy of the data
+
+Not built yet: virus scan and audio transcription (need a paid worker), email sending
+(the administrator is shown the link instead, unless SMTP is configured), the client model and
+Google Sheets, the AI layer, notifications, preview.
 
 ## How it is put together
 
 | Part | Where |
 |---|---|
 | Website (React) | `frontend/` |
-| API (FastAPI, Python) | `backend/app/` — access rules live in `permissions.py` |
+| API (FastAPI, Python) | `backend/app/` — access rules live in `permissions.py`, duplicate checks in `dedupe.py` and `rows.py` |
 | Database tables and migrations | `backend/app/models.py`, `backend/alembic/` |
 | Tests | `backend/tests/` (run on every push by GitHub Actions) |
 | Deployment | `Dockerfile`, `render.yaml` |

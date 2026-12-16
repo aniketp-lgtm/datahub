@@ -7,7 +7,8 @@ from urllib.parse import quote
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Form, HTTPException, Query, UploadFile
 from fastapi.responses import StreamingResponse
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, or_, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from .. import audit
@@ -15,7 +16,7 @@ from .. import permissions as perm
 from ..config import get_settings
 from ..db import get_db
 from ..extract import EXTENSIONS, file_type_for
-from ..models import FILE_TYPES, File, FileTag, FileVersion, Project, Tag, User, now
+from ..models import (FILE_TYPES, DuplicateFinding, File, FileTag, FileVersion, Folder, Project, Tag, User, now)
 from ..processing import process_file
 from ..schemas import FileUpdate
 from ..security import current_user, read_jwt
@@ -33,6 +34,7 @@ def file_out(f: File, *, can_edit: bool = False) -> dict:
             "current_version": f.current_version, "uploaded_at": f.uploaded_at, "updated_at": f.updated_at,
             "deleted_at": f.deleted_at, "uploader": {"id": f.uploader.id, "name": f.uploader.name},
             "project": {"id": f.project_id, "name": f.project.name}, "tags": [t.name for t in f.tags],
+            "folder_id": f.folder_id,
             "can_edit": can_edit}
 
 
@@ -49,6 +51,20 @@ def _get_file(db: Session, user: User, file_id: uuid.UUID, *, include_deleted=Fa
     if f.deleted_at is not None and not include_deleted:
         raise perm.not_found()
     return f
+
+
+def _folder_in(db: Session, project_id: uuid.UUID, folder_id: uuid.UUID | None) -> uuid.UUID | None:
+    if folder_id is None:
+        return None
+    folder = db.get(Folder, folder_id)
+    if folder is None or folder.project_id != project_id:
+        raise HTTPException(400, "That folder is not in this project")
+    return folder.id
+
+
+def _already_there(same: File) -> HTTPException:
+    return HTTPException(409, {"kind": "identical", "existing_file_id": str(same.id),
+                               "message": f"This exact file is already in the project as “{same.name}”."})
 
 
 def _spool(upload: UploadFile):
@@ -84,7 +100,10 @@ def _set_tags(db: Session, f: File, names: list[str]) -> None:
 
 @router.post("/projects/{project_id}/files", status_code=201)
 def upload_file(project_id: uuid.UUID, background: BackgroundTasks, file: UploadFile,
-                tags: str = Form(""), user: User = Depends(current_user), db: Session = Depends(get_db)):
+                tags: str = Form(""), folder_id: uuid.UUID | None = Form(None), on_same_name: str = Form("ask"),
+                user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """`on_same_name`: "ask" stops when a different file with this name is already in the folder;
+    "keep_both" stores it anyway. (A new version is uploaded through the versions endpoint.)"""
     project = perm.get_project(db, user, project_id)
     if not perm.can_upload(db, user, project):
         audit.log(db, user, "Refused: upload", project_id=project.id, detail=file.filename or "")
@@ -101,23 +120,44 @@ def upload_file(project_id: uuid.UUID, background: BackgroundTasks, file: Upload
         same = db.scalar(select(File).where(File.project_id == project.id, File.checksum == checksum,
                                             File.deleted_at.is_(None), File.status != "rejected"))
         if same is not None:
-            raise HTTPException(409, {"message": f"This exact file is already in the project as “{same.name}”.",
-                                      "existing_file_id": str(same.id)})
+            raise _already_there(same)
+        folder = _folder_in(db, project.id, folder_id)
+        if on_same_name != "keep_both":
+            named = db.scalar(select(File).where(
+                File.project_id == project.id, func.lower(File.name) == name.lower(), File.deleted_at.is_(None),
+                File.status != "rejected",
+                File.folder_id == folder if folder else File.folder_id.is_(None)))
+            if named is not None:
+                raise HTTPException(409, {
+                    "kind": "same_name", "existing_file_id": str(named.id), "can_version": _can_edit(db, user, named),
+                    "message": f"A different file called “{named.name}” is already here."})
         file_id = uuid.uuid4()
         key = f"projects/{project.id}/{file_id}/v1"  # generated key: the file's name is never part of the path
         get_storage().put(key, tmp)
     f = File(id=file_id, project_id=project.id, name=name, file_type=file_type,
              mime_type=file.content_type or "application/octet-stream", size_bytes=size, checksum=checksum,
-             storage_key=key, uploaded_by=user.id)
+             storage_key=key, uploaded_by=user.id, folder_id=folder)
     db.add(f)
-    db.flush()
+    try:
+        db.flush()
+    except IntegrityError:  # the same content arrived twice at the same moment
+        db.rollback()
+        get_storage().delete(key)
+        same = db.scalar(select(File).where(File.project_id == project_id, File.checksum == checksum,
+                                            File.deleted_at.is_(None), File.status != "rejected"))
+        raise _already_there(same) if same else HTTPException(409, "This file was just uploaded")
     db.add(FileVersion(file_id=f.id, version_no=1, storage_key=key, size_bytes=size, checksum=checksum,
                        uploaded_by=user.id))
     _set_tags(db, f, tags.split(","))
     audit.log(db, user, "File uploaded", project_id=project.id, file_id=f.id, detail=name)
     db.commit()
     background.add_task(process_file, f.id)
-    return file_out(f, can_edit=True)
+    out = file_out(f, can_edit=True)
+    # The same content in another project the uploader can see: mentioned, not blocked.
+    out["also_in"] = list(db.scalars(select(Project.name).join(File, File.project_id == Project.id).where(
+        File.checksum == checksum, File.project_id != project.id, File.deleted_at.is_(None),
+        File.project_id.in_(perm.visible_project_ids(db, user))).distinct()))
+    return out
 
 
 @router.post("/files/{file_id}/versions", status_code=201)
@@ -133,6 +173,10 @@ def upload_version(file_id: uuid.UUID, background: BackgroundTasks, file: Upload
     with tmp:
         if checksum == f.checksum:
             raise HTTPException(409, {"message": "This is identical to the current version."})
+        same = db.scalar(select(File).where(File.project_id == f.project_id, File.checksum == checksum, File.id != f.id,
+                                            File.deleted_at.is_(None), File.status != "rejected"))
+        if same is not None:
+            raise _already_there(same)
         version_no = f.current_version + 1
         key = f"projects/{f.project_id}/{f.id}/v{version_no}"
         get_storage().put(key, tmp)
@@ -153,7 +197,7 @@ def list_files(
     q: str = "", project_id: uuid.UUID | None = None, type: str = "", uploader_id: uuid.UUID | None = None,
     date_from: date | None = None, date_to: date | None = None, tag: str = "",
     min_size: int | None = Query(None, ge=0), max_size: int | None = Query(None, ge=0),
-    sort: str = "uploaded", order: str = "desc", page: int = Query(1, ge=1), page_size: int = Query(25, ge=1, le=100),
+    folder: str = "", sort: str = "uploaded", order: str = "desc", page: int = Query(1, ge=1), page_size: int = Query(25, ge=1, le=100),
     user: User = Depends(current_user), db: Session = Depends(get_db),
 ):
     """Search and browse. Results never leave the projects the user can see."""
@@ -164,6 +208,13 @@ def list_files(
     cond.append(or_(File.status == "ready", File.uploaded_by == user.id))
     if project_id:
         cond.append(File.project_id == project_id)
+    if folder == "root":
+        cond.append(File.folder_id.is_(None))
+    elif folder:
+        try:
+            cond.append(File.folder_id == uuid.UUID(folder))
+        except ValueError:
+            raise HTTPException(400, "Bad folder")
     if type:
         types = [t for t in type.split(",") if t in FILE_TYPES]
         cond.append(File.file_type.in_(types))
@@ -256,6 +307,8 @@ def file_detail(file_id: uuid.UUID, user: User = Depends(current_user), db: Sess
     out["versions"] = [{"version_no": v.version_no, "size_bytes": v.size_bytes, "uploaded_at": v.uploaded_at,
                         "uploader": v.uploader.name} for v in reversed(f.versions)]
     out["text_preview"] = (f.extracted_text or "")[:3000] or None
+    from .duplicates import finding_out, open_findings_for
+    out["duplicates"] = [finding_out(db, user, d) for d in open_findings_for(db, f.id)]
     return out
 
 
@@ -290,6 +343,9 @@ def update_file(file_id: uuid.UUID, body: FileUpdate, user: User = Depends(curre
             raise HTTPException(400, "The file extension cannot change")
         audit.log(db, user, "File renamed", project_id=f.project_id, file_id=f.id, detail=f"{f.name} → {new}")
         f.name = new
+    if "folder_id" in body.model_fields_set and body.folder_id != f.folder_id:
+        f.folder_id = _folder_in(db, f.project_id, body.folder_id)
+        audit.log(db, user, "File moved", project_id=f.project_id, file_id=f.id, detail=f.name)
     if body.tags is not None:
         _set_tags(db, f, body.tags)
         audit.log(db, user, "Tags changed", project_id=f.project_id, file_id=f.id, detail=f.name)
@@ -306,6 +362,10 @@ def trash_file(file_id: uuid.UUID, user: User = Depends(current_user), db: Sessi
         db.commit()
         raise perm.forbidden()
     f.deleted_at, f.deleted_by = now(), user.id
+    db.execute(update(DuplicateFinding).where(
+        DuplicateFinding.status == "open",
+        or_(DuplicateFinding.file_id == f.id, DuplicateFinding.other_file_id == f.id)
+    ).values(status="resolved", decided_by=user.id, decided_at=now()))
     audit.log(db, user, "File moved to trash", project_id=f.project_id, file_id=f.id, detail=f.name)
     db.commit()
     return {"ok": True}
@@ -318,6 +378,10 @@ def restore_file(file_id: uuid.UUID, user: User = Depends(current_user), db: Ses
         raise HTTPException(409, "This file is not in the trash")
     if not _can_edit(db, user, f):
         raise perm.forbidden()
+    same = db.scalar(select(File).where(File.project_id == f.project_id, File.checksum == f.checksum, File.id != f.id,
+                                        File.deleted_at.is_(None), File.status != "rejected"))
+    if same is not None:
+        raise HTTPException(409, f"The same content is now in the project as “{same.name}”, so this cannot be restored.")
     f.deleted_at = f.deleted_by = None
     audit.log(db, user, "File restored", project_id=f.project_id, file_id=f.id, detail=f.name)
     db.commit()

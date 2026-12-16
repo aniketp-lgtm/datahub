@@ -3,6 +3,7 @@ import uuid
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from .. import audit
@@ -126,7 +127,10 @@ def request_access(body: AccessRequestIn, user: User = Depends(current_user), db
     req = AccessRequest(user_id=user.id, project_id=project.id, level=body.level)
     db.add(req)
     audit.log(db, user, "Access requested", project_id=project.id, detail=body.level)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:  # two clicks at once
+        raise HTTPException(409, "You already have a pending request for this project")
     return {"id": req.id}
 
 

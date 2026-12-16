@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { api, day, FileRow, size, TYPE_LABEL, when } from "../api";
+import { api, day, FileRow, Finding, Folder, size, TYPE_LABEL, when } from "../api";
+import FindingCard from "../Finding";
 import { Status, TypeTag, useApp, useLoad } from "../ctx";
 
-type Detail = FileRow & { versions: { version_no: number; size_bytes: number; uploaded_at: string; uploader: string }[]; text_preview: string | null };
+type Detail = FileRow & { versions: { version_no: number; size_bytes: number; uploaded_at: string; uploader: string }[]; text_preview: string | null; duplicates: Finding[] };
 
 export default function FileDetail() {
   const { fileId } = useParams();
@@ -15,6 +16,12 @@ export default function FileDetail() {
   const [tags, setTags] = useState("");
   const input = useRef<HTMLInputElement>(null);
   const d = file.data;
+  const projectOf = d?.project.id;
+  const folders = useLoad<Folder[]>(() => (projectOf ? api(`/projects/${projectOf}/folders`) : Promise.resolve([])), [projectOf]);
+  const path = (id: string | null): string => {
+    const x = (folders.data ?? []).find((y) => y.id === id);
+    return x ? (x.parent_id ? path(x.parent_id) + " / " : "") + x.name : "";
+  };
 
   useEffect(() => {
     if (d?.status !== "processing") return;
@@ -67,6 +74,12 @@ export default function FileDetail() {
           <button className="btn pri" style={{ alignSelf: "flex-end" }} onClick={save}>Save</button>
         </div>
       )}
+      {d.duplicates.length > 0 && !trashed && (
+        <div className="card">
+          <div className="pad" style={{ borderBottom: "1px solid var(--line)" }}><h2>Possible duplicates</h2><div className="small">Nothing is removed automatically. The uploader or a project manager decides.</div></div>
+          {d.duplicates.map((x) => <FindingCard key={x.id} d={x} onDone={file.reload} />)}
+        </div>
+      )}
       <div className="split">
         <div className="wide stack">
           <div className="card">
@@ -98,6 +111,12 @@ export default function FileDetail() {
           <div className="card pad">
             <dl>
               <dt>Project</dt><dd><Link to={`/projects/${d.project.id}`}>{d.project.name}</Link></dd>
+              <dt>Folder</dt><dd>{d.can_edit && !trashed && (folders.data ?? []).length > 0 ? (
+                <select aria-label="Folder" style={{ height: 34, width: "100%" }} value={d.folder_id ?? ""} onChange={(e) => act(() => api(`/files/${d.id}`, { method: "PATCH", json: { folder_id: e.target.value || null } }), "File moved")}>
+                  <option value="">Top level</option>
+                  {(folders.data ?? []).map((x) => ({ id: x.id, label: path(x.id) })).sort((a, b) => a.label.localeCompare(b.label)).map((x) => <option key={x.id} value={x.id}>{x.label}</option>)}
+                </select>
+              ) : path(d.folder_id) || "Top level"}</dd>
               <dt>Type</dt><dd>{TYPE_LABEL[d.file_type]?.[0]}</dd>
               <dt>Size</dt><dd className="num">{size(d.size_bytes)}</dd>
               <dt>Uploaded by</dt><dd>{d.uploader.name}</dd>

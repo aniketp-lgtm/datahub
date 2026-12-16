@@ -118,9 +118,9 @@ def test_extraction_formats():
     from pptx.util import Inches
     from app.extract import extract_text
     wb = Workbook(); wb.active.append(["Revenue", 1200]); b = io.BytesIO(); wb.save(b); b.seek(0)
-    assert "Revenue 1200" in extract_text("a.xlsx", "spreadsheet", b)
+    assert "Revenue 1200" in extract_text("a.xlsx", "spreadsheet", b.getvalue())
     p = Presentation(); s = p.slides.add_slide(p.slide_layouts[5])
     s.shapes.add_textbox(Inches(1), Inches(1), Inches(3), Inches(1)).text_frame.text = "Roadmap slide"
     b = io.BytesIO(); p.save(b); b.seek(0)
-    assert "Roadmap slide" in extract_text("a.pptx", "presentation", b)
-    assert extract_text("a.mp3", "audio", io.BytesIO(b"x")) is None
+    assert "Roadmap slide" in extract_text("a.pptx", "presentation", b.getvalue())
+    assert extract_text("a.mp3", "audio", b"x") is None

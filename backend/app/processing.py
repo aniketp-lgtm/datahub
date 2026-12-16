@@ -6,7 +6,7 @@ safe to run twice, so it can move to a separate worker queue unchanged.
 import logging
 import uuid
 
-from . import audit
+from . import audit, dedupe
 from .config import get_settings
 from .db import SessionLocal
 from .extract import extract_text
@@ -30,11 +30,13 @@ def process_file(file_id: uuid.UUID) -> None:
             db.commit()
             return
         # 2. Text extraction. A failure still leaves the file usable by name and tags.
+        data = None
         try:
             if f.size_bytes > get_settings().extract_max_mb * 1024 * 1024:
                 raise ValueError("file is too large for text extraction")
             with get_storage().open(f.storage_key) as src:
-                f.extracted_text = extract_text(f.name, f.file_type, src)
+                data = src.read()
+            f.extracted_text = extract_text(f.name, f.file_type, data)
             f.extraction_failed = False
         except Exception as exc:  # corrupt or unreadable file
             log.warning("extraction failed for %s: %s", f.id, exc)
@@ -43,3 +45,13 @@ def process_file(file_id: uuid.UUID) -> None:
         # 3. The search index is a generated column, so saving the text indexes it.
         f.status, f.status_note, f.updated_at = "ready", "", now()
         db.commit()
+        # 4. Duplicate checks: findings are recorded for a person to decide; nothing is removed.
+        try:
+            found = dedupe.check_file(db, f, None if f.extraction_failed else data)
+            if found:
+                audit.log(db, None, "Possible duplicates found", project_id=f.project_id, file_id=f.id,
+                          detail=f"{f.name}: {found} to review")
+            db.commit()
+        except Exception:
+            db.rollback()
+            log.exception("duplicate check failed for %s", f.id)

@@ -11,6 +11,7 @@ import Trash from "./pages/Trash";
 import Access from "./pages/Access";
 import Users from "./pages/Users";
 import Audit from "./pages/Audit";
+import Duplicates from "./pages/Duplicates";
 
 const ROLE = { admin: "Administrator", manager: "Manager", user: "Employee" };
 
@@ -19,6 +20,7 @@ export default function App() {
   const [config, setConfig] = useState({ test_mode: false, max_upload_mb: 500, temporary_storage: false });
   const [toastMsg, setToastMsg] = useState("");
   const [pending, setPending] = useState(0);
+  const [dupes, setDupes] = useState(0);
   const location = useLocation();
 
   const refreshMe = useCallback(() => {
@@ -37,6 +39,12 @@ export default function App() {
     if (!canManage) return;
     api("/access-requests").then((d) => setPending(d.to_decide.length)).catch(() => {});
   }, [canManage, location.pathname]);
+
+  const signedIn = !!me;
+  useEffect(() => {
+    if (!signedIn) return;
+    api("/duplicates").then((d) => setDupes(d.length)).catch(() => {});
+  }, [signedIn, location.pathname]);
 
   const toast = useCallback((m: string) => {
     setToastMsg(m);
@@ -58,6 +66,7 @@ export default function App() {
           {config.test_mode && <div className="sample">Test setup · sample data only</div>}
           <NavLink to="/" end className={nav}>Projects</NavLink>
           <NavLink to="/files" className={nav}>All files</NavLink>
+          {(canManage || dupes > 0) && <NavLink to="/duplicates" className={nav}>Duplicates{dupes > 0 && <span className="count">{dupes}</span>}</NavLink>}
           <NavLink to="/trash" className={nav}>Trash</NavLink>
           {canManage && <div className="sec">MANAGE</div>}
           {canManage && <NavLink to="/access" className={nav}>Access{pending > 0 && <span className="count">{pending}</span>}</NavLink>}
@@ -80,6 +89,7 @@ export default function App() {
             <Route path="/projects/:projectId" element={<Files />} />
             <Route path="/files/:fileId" element={<FileDetail />} />
             <Route path="/trash" element={<Trash />} />
+            <Route path="/duplicates" element={<Duplicates />} />
             <Route path="/access" element={canManage ? <Access /> : <Navigate to="/" />} />
             <Route path="/audit" element={canManage ? <Audit /> : <Navigate to="/" />} />
             <Route path="/users" element={me.system_role === "admin" ? <Users /> : <Navigate to="/" />} />

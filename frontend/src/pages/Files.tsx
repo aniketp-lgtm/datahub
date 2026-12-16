@@ -1,6 +1,6 @@
 import { ChangeEvent, DragEvent, useEffect, useRef, useState } from "react";
-import { Link, useParams } from "react-router-dom";
-import { api, ApiError, day, FileRow, Project, query, size } from "../api";
+import { Link, useParams, useSearchParams } from "react-router-dom";
+import { api, ApiError, day, FileRow, Folder, Project, query, size } from "../api";
 import { Status, TypeTag, useApp, useLoad } from "../ctx";
 
 const TYPES = [["spreadsheet", "Spreadsheets"], ["presentation", "Presentations"], ["pdf", "PDF"], ["word", "Word"], ["audio", "Audio"]];
@@ -23,8 +23,13 @@ export default function Files() {
   const [over, setOver] = useState(false);
   const [tags, setTags] = useState("");
   const input = useRef<HTMLInputElement>(null);
+  const [params, setParams] = useSearchParams();
+  const folderId = projectId ? params.get("folder") : null;
+  // Uploads that stopped because a different file with the same name is already there.
+  const [asks, setAsks] = useState<{ file: File; existing: string; canVersion: boolean; message: string }[]>([]);
 
-  useEffect(() => { setF(blank); setQ(""); setPage(1); }, [projectId]);
+  useEffect(() => { setF(blank); setQ(""); setPage(1); setAsks([]); }, [projectId]);
+  useEffect(() => setPage(1), [folderId]);
   useEffect(() => {
     const t = window.setTimeout(() => { setF((cur) => (cur.q === q ? cur : { ...cur, q })); setPage(1); }, 300);
     return () => window.clearTimeout(t);
@@ -32,10 +37,13 @@ export default function Files() {
 
   const project = useLoad<Project | null>(() => (projectId ? api(`/projects/${projectId}`) : Promise.resolve(null)), [projectId]);
   const facets = useLoad<{ uploaders: { id: string; name: string }[]; tags: string[] }>(() => api("/files/facets" + query({ project_id: projectId })), [projectId]);
+  const folders = useLoad<Folder[]>(() => (projectId ? api(`/projects/${projectId}/folders`) : Promise.resolve([])), [projectId]);
   const [min_size, max_size] = SIZES[f.size];
+  // Browsing shows one folder at a time; searching looks through the whole project.
+  const folderParam = projectId && !f.q ? folderId ?? "root" : "";
   const list = useLoad<{ items: FileRow[]; total: number; page_size: number }>(
-    () => api("/files" + query({ project_id: projectId, q: f.q, type: f.type, uploader_id: f.uploader_id, tag: f.tag, date_from: f.date_from, date_to: f.date_to, min_size, max_size, sort: f.sort, order: f.order, page })),
-    [projectId, f, page]
+    () => api("/files" + query({ project_id: projectId, folder: folderParam, q: f.q, type: f.type, uploader_id: f.uploader_id, tag: f.tag, date_from: f.date_from, date_to: f.date_to, min_size, max_size, sort: f.sort, order: f.order, page })),
+    [projectId, f, page, folderParam]
   );
   // While something is still processing, check again every few seconds.
   const processing = (list.data?.items ?? []).some((i) => i.status === "processing");
@@ -48,24 +56,64 @@ export default function Files() {
   const set = (patch: Partial<typeof blank>) => { setF({ ...f, ...patch }); setPage(1); };
   const filtered = JSON.stringify({ ...f, sort: "", order: "" }) !== JSON.stringify({ ...blank, sort: "", order: "" });
 
+  const refresh = () => { list.reload(); facets.reload(); project.reload(); folders.reload(); };
+  const send = async (file: File, onSameName: "ask" | "keep_both") => {
+    const form = new FormData();
+    form.append("file", file);
+    form.append("tags", tags);
+    form.append("on_same_name", onSameName);
+    if (folderId) form.append("folder_id", folderId);
+    try {
+      const r = await api(`/projects/${projectId}/files`, { method: "POST", form });
+      toast(r.also_in?.length ? `${file.name} uploaded. The same file is also in: ${r.also_in.join(", ")}` : `${file.name} uploaded`);
+    } catch (err) {
+      const e = err as ApiError;
+      if (e.data?.kind === "same_name") setAsks((a) => [...a, { file, existing: e.data.existing_file_id, canVersion: e.data.can_version, message: e.message }]);
+      else toast(`${file.name}: ${e.message}`);
+    }
+  };
   const upload = async (files: FileList | File[]) => {
     for (const file of Array.from(files)) {
       if (file.size > config.max_upload_mb * 1024 * 1024) { toast(`${file.name} is larger than ${config.max_upload_mb} MB`); continue; }
       setBusy(`Uploading ${file.name}…`);
-      const form = new FormData();
-      form.append("file", file);
-      form.append("tags", tags);
-      try {
-        await api(`/projects/${projectId}/files`, { method: "POST", form });
-        toast(`${file.name} uploaded`);
-      } catch (err) {
-        toast(`${file.name}: ${(err as ApiError).message}`);
-      }
+      await send(file, "ask");
     }
     setBusy("");
     setTags("");
     if (input.current) input.current.value = "";
-    list.reload(); facets.reload(); project.reload();
+    refresh();
+  };
+  const answer = async (i: number, choice: "version" | "keep" | "skip") => {
+    const ask = asks[i];
+    setAsks((a) => a.filter((_, n) => n !== i));
+    if (choice === "keep") await send(ask.file, "keep_both");
+    if (choice === "version") {
+      const form = new FormData();
+      form.append("file", ask.file);
+      try { await api(`/files/${ask.existing}/versions`, { method: "POST", form }); toast(`${ask.file.name} saved as a new version`); }
+      catch (err) { toast(`${ask.file.name}: ${(err as ApiError).message}`); }
+    }
+    refresh();
+  };
+  const all = folders.data ?? [];
+  const current = all.find((x) => x.id === folderId) ?? null;
+  const trail: Folder[] = [];
+  for (let x = current; x; x = all.find((y) => y.id === x!.parent_id) ?? null) trail.unshift(x);
+  const children = all.filter((x) => x.parent_id === (current?.id ?? null));
+  const go = (id: string | null) => setParams(id ? { folder: id } : {});
+  const folderAct = async (fn: () => Promise<any>, ok: string, after?: () => void) => {
+    try { await fn(); toast(ok); after?.(); folders.reload(); } catch (err: any) { toast(err.message); }
+  };
+  const newFolder = () => {
+    const name = window.prompt("Name of the new folder");
+    if (name?.trim()) folderAct(() => api(`/projects/${projectId}/folders`, { method: "POST", json: { name, parent_id: current?.id ?? null } }), "Folder created");
+  };
+  const renameFolder = () => {
+    const name = window.prompt("New name for this folder", current!.name);
+    if (name?.trim() && name !== current!.name) folderAct(() => api(`/folders/${current!.id}`, { method: "PATCH", json: { name } }), "Folder renamed");
+  };
+  const deleteFolder = () => {
+    if (window.confirm(`Delete the folder “${current!.name}”? Only an empty folder can be deleted.`)) folderAct(() => api(`/folders/${current!.id}`, { method: "DELETE" }), "Folder deleted", () => go(current!.parent_id));
   };
   const onDrop = (e: DragEvent) => { e.preventDefault(); setOver(false); if (e.dataTransfer.files.length) upload(e.dataTransfer.files); };
   const download = async (file: FileRow) => {
@@ -93,7 +141,7 @@ export default function Files() {
       {p && p.can_upload && !p.archived && (
         <div className={"drop row between" + (over ? " over" : "")} onDragOver={(e) => { e.preventDefault(); setOver(true); }} onDragLeave={() => setOver(false)} onDrop={onDrop}>
           <div>
-            <strong>{busy || "Drop files here to upload"}</strong>
+            <strong>{busy || (current ? `Drop files here to upload to “${current.name}”` : "Drop files here to upload")}</strong>
             <div className="small">Spreadsheets (xlsx, csv), presentations (pptx), PDF, Word (docx), audio (mp3, wav, m4a). Up to {config.max_upload_mb} MB each.</div>
           </div>
           <div className="row">
@@ -104,6 +152,36 @@ export default function Files() {
         </div>
       )}
       {p && !p.can_upload && <div className="lock">You have view-only access to this project.</div>}
+      {asks.map((ask, i) => (
+        <div key={i} className="card pad stack" role="alert">
+          <div><strong>{ask.file.name}</strong> was not uploaded yet. {ask.message}</div>
+          <div className="row">
+            {ask.canVersion && <button className="btn pri" onClick={() => answer(i, "version")}>Save as a new version of it</button>}
+            <button className="btn" onClick={() => answer(i, "keep")}>Keep both files</button>
+            <button className="btn" onClick={() => answer(i, "skip")}>Skip this upload</button>
+            <Link className="btn" to={`/files/${ask.existing}`}>Open the existing file</Link>
+          </div>
+        </div>
+      ))}
+      {p && (
+        <div className="row between">
+          <nav className="row" aria-label="Folder">
+            <button className="linkish" onClick={() => go(null)}>{p.name}</button>
+            {trail.map((x) => <span key={x.id} className="row" style={{ gap: 10 }}><span className="small">/</span><button className="linkish" onClick={() => go(x.id)}>{x.name}</button></span>)}
+          </nav>
+          <div className="row">
+            {p.can_upload && !p.archived && <button className="btn sm" onClick={newFolder}>New folder</button>}
+            {current && p.my_level >= 2 && <button className="btn sm" onClick={renameFolder}>Rename folder</button>}
+            {current && p.my_level >= 2 && <button className="btn sm danger" onClick={deleteFolder}>Delete folder</button>}
+          </div>
+        </div>
+      )}
+      {p && !f.q && children.length > 0 && (
+        <div className="row">
+          {children.map((x) => <button key={x.id} className="btn folder" onClick={() => go(x.id)}><span className="tag t-folder" aria-hidden="true">DIR</span>{x.name}<span className="small num">{x.file_count}</span></button>)}
+        </div>
+      )}
+      {p && f.q && all.length > 0 && <div className="small">Searching the whole project, including all folders.</div>}
 
       <div className="card pad stack">
         <div className="row">
@@ -160,7 +238,7 @@ export default function Files() {
       {list.data && (
         <div className="card scroll">
           {list.data.items.length === 0 ? (
-            <div className="empty">{filtered ? "No files match these filters." : "No files here yet."}</div>
+            <div className="empty">{filtered ? "No files match these filters." : current ? "No files in this folder yet." : "No files here yet."}</div>
           ) : (
             <table>
               <thead><tr><th>Name</th>{!projectId && <th>Project</th>}<th>Uploaded by</th><th>Uploaded</th><th>Size</th><th></th></tr></thead>

@@ -58,3 +58,13 @@ class AccessRequestIn(BaseModel):
 class FileUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=300)
     tags: list[str] | None = None
+    folder_id: uuid.UUID | None = None  # sent as null to move the file to the top level
+
+
+class FolderIn(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    parent_id: uuid.UUID | None = None
+
+
+class FolderRename(BaseModel):
+    name: str = Field(min_length=1, max_length=200)

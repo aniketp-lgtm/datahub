@@ -41,7 +41,7 @@ export const query = (params: Record<string, any>) => {
 
 export type Me = { id: string; email: string; name: string; department: string; system_role: "admin" | "manager" | "user"; is_project_manager: boolean; group_ids: string[] };
 export type Project = { id: string; name: string; description: string; archived: boolean; group: { id: string; name: string }; my_level: number; my_role: string; can_upload: boolean; file_count: number; total_bytes: number; member_count: number };
-export type FileRow = { id: string; name: string; file_type: string; size_bytes: number; status: string; status_note: string; extraction_failed: boolean; current_version: number; uploaded_at: string; updated_at: string; deleted_at: string | null; uploader: { id: string; name: string }; project: { id: string; name: string }; tags: string[]; can_edit: boolean; snippet?: string | null; purge_after?: string };
+export type FileRow = { id: string; name: string; file_type: string; size_bytes: number; status: string; status_note: string; extraction_failed: boolean; current_version: number; uploaded_at: string; updated_at: string; deleted_at: string | null; uploader: { id: string; name: string }; project: { id: string; name: string }; tags: string[]; folder_id: string | null; can_edit: boolean; snippet?: string | null; purge_after?: string };
 
 export const TYPE_LABEL: Record<string, [string, string, string]> = {
   spreadsheet: ["Spreadsheet", "XLS", "t-sheet"],
@@ -61,3 +61,7 @@ export function size(bytes: number): string {
 
 export const day = (iso: string) => new Date(iso).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
 export const when = (iso: string) => new Date(iso).toLocaleString(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+
+export type Folder = { id: string; name: string; parent_id: string | null; file_count: number };
+export type FileBrief = { id: string; name: string; uploader: string; uploaded_at: string; can_edit: boolean };
+export type Finding = { id: string; kind: "similar_content" | "repeated_rows" | "row_overlap" | "row_conflict"; count: number; total: number; created_at: string; examples: any[]; project: { id: string; name: string }; file: FileBrief; other: FileBrief | null; can_decide: boolean };
