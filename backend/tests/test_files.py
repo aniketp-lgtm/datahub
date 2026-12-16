@@ -15,8 +15,9 @@ def test_upload_rules(w):
 
 
 def test_identical_file_is_caught(w):
-    first = w.upload(w.emp).json()
-    again = w.upload(w.pm, name="copy.docx")
+    content = docx_bytes("the same bytes twice")
+    first = w.upload(w.emp, content=content).json()
+    again = w.upload(w.pm, name="copy.docx", content=content)
     assert again.status_code == 409
     assert again.json()["detail"]["existing_file_id"] == first["id"]
 

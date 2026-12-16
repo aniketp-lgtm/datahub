@@ -7,7 +7,7 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from .. import audit, mailer
+from .. import audit, mailer, sample_data
 from ..config import get_settings
 from ..db import get_db
 from ..models import GroupManager, Project, ProjectAccess, ProjectGroup, User, now
@@ -131,3 +131,11 @@ def create_group(body: GroupIn, admin: User = Depends(require_admin), db: Sessio
     except IntegrityError:
         raise HTTPException(409, "A group with this name already exists")
     return {"id": group.id, "name": group.name, "managers": [], "project_count": 0}
+
+
+@router.post("/sample-data", status_code=201)
+def load_sample_data(admin: User = Depends(require_admin), db: Session = Depends(get_db)):
+    """Test setup only: fills the hub with made-up people, projects and files."""
+    if not get_settings().test_mode:
+        raise HTTPException(403, "Sample data can only be loaded on the test setup")
+    return sample_data.load(db, admin)

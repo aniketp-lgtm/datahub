@@ -7,7 +7,9 @@ type G = { id: string; name: string; managers: { id: string; name: string }[]; p
 const blank = { email: "", name: "", department: "", system_role: "user", group_ids: [] as string[] };
 
 export default function Users() {
-  const { me, toast } = useApp();
+  const { me, toast, config } = useApp();
+  const [sample, setSample] = useState<{ password: string; files: number; people: { name: string; email: string; role: string }[] } | null>(null);
+  const [loading, setLoading] = useState(false);
   const users = useLoad<U[]>(() => api("/admin/users"), []);
   const groups = useLoad<G[]>(() => api("/admin/groups"), []);
   const [form, setForm] = useState(blank);
@@ -34,6 +36,14 @@ export default function Users() {
     try { await api("/admin/groups", { method: "POST", json: { name: groupName } }); toast("Group created"); setGroupName(""); groups.reload(); } catch (err: any) { toast(err.message); }
   };
 
+  const hasSample = (users.data ?? []).some((u) => u.email === "maya.sample@example.com");
+  const loadSample = async () => {
+    setLoading(true);
+    try { setSample(await api("/admin/sample-data", { method: "POST" })); users.reload(); groups.reload(); }
+    catch (err: any) { toast(err.message); }
+    setLoading(false);
+  };
+
   return (
     <>
       <div>
@@ -45,6 +55,28 @@ export default function Users() {
           <h2>{link.sent ? `A confirmation email was sent to ${link.email}` : `Confirmation link for ${link.email}`}</h2>
           {link.url ? <><div className="small">Email sending is not set up on this test setup. Pass this link to the person yourself. It works once and expires in 24 hours.</div><code className="link">{link.url}</code></> : !link.sent && <div className="error">The email could not be sent. Check the email settings.</div>}
           <div><button className="btn sm" onClick={() => setLink(null)}>Close</button></div>
+        </div>
+      )}
+      {config.test_mode && users.data && !hasSample && !sample && (
+        <div className="card pad row between">
+          <div>
+            <h2>Sample data</h2>
+            <div className="small">Adds six made-up people, three projects with folders and about fifteen files, including some deliberate duplicates. Only available on the test setup.</div>
+          </div>
+          <button className="btn" disabled={loading} onClick={loadSample}>{loading ? "Loading, this takes a few seconds…" : "Load sample data"}</button>
+        </div>
+      )}
+      {sample && (
+        <div className="card pad stack">
+          <h2>Sample data loaded</h2>
+          <div>All six sample people share this password. It is shown only now, so note it down:</div>
+          <code className="link">{sample.password}</code>
+          <div className="scroll"><table>
+            <thead><tr><th>Person</th><th>Log in with</th><th>Role</th></tr></thead>
+            <tbody>{sample.people.map((p) => <tr key={p.email}><th scope="row">{p.name}</th><td>{p.email}</td><td>{p.role}</td></tr>)}</tbody>
+          </table></div>
+          <div className="small">To try another role, log out and log in as that person (or use a private browser window). If you lose the password, use “Reset password” on a person below.</div>
+          <div><button className="btn sm" onClick={() => setSample(null)}>Close</button></div>
         </div>
       )}
       <form className="card pad stack" onSubmit={create}>
