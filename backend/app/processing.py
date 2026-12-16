@@ -31,6 +31,8 @@ def process_file(file_id: uuid.UUID) -> None:
             return
         # 2. Text extraction. A failure still leaves the file usable by name and tags.
         try:
+            if f.size_bytes > get_settings().extract_max_mb * 1024 * 1024:
+                raise ValueError("file is too large for text extraction")
             with get_storage().open(f.storage_key) as src:
                 f.extracted_text = extract_text(f.name, f.file_type, src)
             f.extraction_failed = False

@@ -16,8 +16,10 @@ class Settings(BaseSettings):
     session_hours: int = 12
     verify_link_hours: int = 24
     max_upload_mb: int = 500
+    extract_max_mb: int = 60  # larger files are searchable by name and tags only
     trash_days: int = 30
-    public_url: str = "http://localhost:8000"
+    public_url: str = ""
+    render_external_url: str = ""  # set automatically by Render
 
     storage_backend: str = "local"  # "local" or "s3"
     local_storage_dir: str = "./storage"
@@ -37,6 +39,10 @@ class Settings(BaseSettings):
     smtp_from: str = ""
 
     static_dir: str = "../frontend/dist"
+
+    @property
+    def site_url(self) -> str:
+        return (self.public_url or self.render_external_url or "http://localhost:8000").rstrip("/")
 
     @property
     def sqlalchemy_url(self) -> str:

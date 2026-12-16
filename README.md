@@ -1,1 +1,110 @@
-# datahub
+# DataHub
+
+A company file hub: project files (spreadsheets, presentations, PDF, Word, audio) with
+permission-based access, search inside files, versions, trash and a full audit log.
+
+This is **phase 1** on the test setup (Render + Neon, free plans). **Use sample data only**
+until the move to production hosting.
+
+## What is in phase 1
+
+- Login; accounts created by an administrator and activated through a one-time email-confirmation link
+- Four roles: administrator > manager (of a project group) > project manager (one per project) > employee (View or Upload)
+- Projects and groups; a project you have no access to does not exist for you
+- Access grants, changes and removals under the hierarchy rules; access requests with approve/decline
+- Upload (type and size checks, exact-duplicate detection), new versions, rename, tags
+- Search by name and by the words inside files; filters (project, type, uploader, tag, size, date); sort
+- Download through a link that expires after 5 minutes; every download is logged
+- Trash for 30 days with restore; permanent deletion by administrators only
+- Audit log, including refused attempts
+
+Not in phase 1 yet: virus scan and audio transcription (need a paid worker), email sending
+(the administrator is shown the link instead, unless SMTP is configured), folders,
+data-level duplicate checks, the client model and Google Sheets, the AI layer, notifications, preview.
+
+## How it is put together
+
+| Part | Where |
+|---|---|
+| Website (React) | `frontend/` |
+| API (FastAPI, Python) | `backend/app/` — access rules live in `permissions.py` |
+| Database tables and migrations | `backend/app/models.py`, `backend/alembic/` |
+| Tests | `backend/tests/` (run on every push by GitHub Actions) |
+| Deployment | `Dockerfile`, `render.yaml` |
+
+One Render service runs the API and serves the website from the same address.
+
+## Set up the test site (about 15 minutes)
+
+### 1. Neon (database)
+1. Create a project at neon.tech (free plan). Pick the region closest to your Render region.
+2. On the project dashboard press **Connect** and copy the connection string
+   (it starts with `postgresql://`). Keep it private: it contains the database password.
+
+### 2. Render (the site)
+1. At render.com choose **New → Blueprint** and connect this GitHub repository.
+   Render reads `render.yaml` and proposes one free web service called `datahub`.
+2. Render asks for three values:
+   - `DATABASE_URL` — the Neon connection string
+   - `BOOTSTRAP_ADMIN_EMAIL` — the email of the first administrator
+   - `BOOTSTRAP_ADMIN_PASSWORD` — a long password for that administrator
+3. Press **Apply**. The first build takes a few minutes. The tables are created automatically.
+4. Open the service's address (`https://….onrender.com`) and log in as the administrator.
+5. Afterwards, delete `BOOTSTRAP_ADMIN_PASSWORD` from the service's Environment page.
+   It is only used when no administrator exists yet.
+
+Every push to `main` redeploys the site.
+
+### 3. First steps in the site
+1. **Users and groups** → add a project group (for example a department or client portfolio).
+2. Add users. Each one gets a one-time link to confirm their email and set a password.
+   On the test setup the link is shown to you to pass on.
+3. **Projects** → New project. Then **Access** to name a project manager and give people View or Upload.
+
+### Limits of the free test setup
+- The service sleeps after about 15 minutes without visitors; the next visit takes up to a minute.
+- **Uploaded files are temporary.** They live on the service's own disk and are wiped at every
+  restart or deploy (the database records remain, the downloads stop working). For files that
+  last, create an S3 bucket and set on Render: `STORAGE_BACKEND=s3`, `S3_BUCKET`, `S3_REGION`,
+  `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`. Keep the bucket private.
+- Uploads are capped at 50 MB here (`MAX_UPLOAD_MB`); the free service has little memory.
+- No virus scan: each upload is logged as "Virus scan skipped (test mode)".
+
+## Settings
+
+All settings are environment variables; see `backend/.env.example`. Secrets are never stored in this repository.
+
+| Variable | Meaning |
+|---|---|
+| `DATABASE_URL` | PostgreSQL connection string |
+| `SECRET_KEY` | Signs login sessions and download links (Render generates it) |
+| `TEST_MODE` | `true` on the test setup. With `false`, uploads are rejected until a virus scanner is connected |
+| `COOKIE_SECURE` | `true` whenever the site is served over https |
+| `MAX_UPLOAD_MB` | Largest upload |
+| `STORAGE_BACKEND` | `local` (temporary) or `s3` |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM` | Optional: send confirmation links by email |
+| `PUBLIC_URL` | Address used in emailed links (on Render it is detected automatically) |
+
+## Working on it locally
+
+```bash
+cd backend
+python -m venv .venv && . .venv/bin/activate
+pip install -r requirements-dev.txt
+cp .env.example .env          # then edit DATABASE_URL and the BOOTSTRAP_ADMIN_* values
+alembic upgrade head
+uvicorn app.main:app --reload
+```
+
+```bash
+cd frontend
+npm install
+npm run dev                   # http://localhost:5173
+```
+
+Tests need an empty PostgreSQL database:
+
+```bash
+cd backend
+TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:5432/datahub_test python -m pytest
+```

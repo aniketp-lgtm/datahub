@@ -1,0 +1,25 @@
+# Render blueprint for the test setup (free plan). Secrets are typed into
+# Render's dashboard when the blueprint is created; they are never in this file.
+services:
+  - type: web
+    name: datahub
+    runtime: docker
+    plan: free
+    healthCheckPath: /api/health
+    envVars:
+      - key: DATABASE_URL          # Neon connection string
+        sync: false
+      - key: BOOTSTRAP_ADMIN_EMAIL # first administrator, created once
+        sync: false
+      - key: BOOTSTRAP_ADMIN_PASSWORD
+        sync: false
+      - key: SECRET_KEY
+        generateValue: true
+      - key: TEST_MODE
+        value: "true"
+      - key: COOKIE_SECURE
+        value: "true"
+      - key: MAX_UPLOAD_MB         # kept small: the free plan has 512 MB of memory
+        value: "50"
+      - key: STORAGE_BACKEND       # "local" = temporary; switch to "s3" and fill in the bucket for lasting files
+        value: local

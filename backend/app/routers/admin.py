@@ -22,7 +22,7 @@ def _issue_link(db: Session, user: User) -> dict:
     token, token_hash = new_token()
     user.verify_token_hash = token_hash
     user.verify_expires = now() + timedelta(hours=s.verify_link_hours)
-    link = f"{s.public_url.rstrip('/')}/verify?token={token}"
+    link = f"{s.site_url}/verify?token={token}"
     sent = mailer.send_verification(user.email, link)
     # Test mode without email: the admin passes the link on by hand.
     return {"email_sent": sent, "verify_link": link if (not sent and s.test_mode) else None}

@@ -19,6 +19,8 @@ def file_type_for(filename: str) -> str | None:
 
 def extract_text(filename: str, file_type: str, src: BinaryIO) -> str | None:
     """Returns the text, or None when this type has no text to extract (audio)."""
+    if file_type == "audio":
+        return None
     data = io.BytesIO(src.read())
     ext = filename.rsplit(".", 1)[-1].lower()
     if file_type == "pdf":
