@@ -31,9 +31,18 @@ until the move to production hosting.
   - The uploader or a project manager and above decides on the Duplicates page: keep both, or move one to the trash
 - Only row fingerprints are stored for these checks, not a second copy of the data
 
+- **Client model.** Each project can have a model that defines its variables (name, type, unit, rules).
+  - It lives in a Google Sheet that DataHub reads through the Google Sheets API (read-only); the same
+    layout can also be uploaded as a file. The layout is in the template on the Client model page.
+  - Check the sheet → problems are listed in plain words → changes since the last version are shown →
+    a project manager or above approves → a numbered version is saved. Old versions can be restored.
+  - Every spreadsheet in the project is matched to the model's variables (by name, label or alias) and its
+    values are checked against the rules. Columns that match nothing wait for a project manager, and
+    the choice is remembered for that project only.
+
 Not built yet: virus scan and audio transcription (need a paid worker), email sending
-(the administrator is shown the link instead, unless SMTP is configured), the client model and
-Google Sheets, the AI layer, notifications, preview.
+(the administrator is shown the link instead, unless SMTP is configured), the AI layer,
+the Google Sheets registers, notifications, preview.
 
 ## How it is put together
 
@@ -83,6 +92,19 @@ Every push to `main` redeploys the site.
 - Uploads are capped at 50 MB here (`MAX_UPLOAD_MB`); the free service has little memory.
 - No virus scan: each upload is logged as "Virus scan skipped (test mode)".
 
+## Connect Google Sheets (for client models)
+
+1. In the Google Cloud console create a project, then enable the **Google Sheets API** for it.
+2. Under **IAM & Admin → Service accounts** create a service account (no roles needed).
+3. Open it, go to **Keys → Add key → Create new key → JSON**. A file downloads. Keep it private.
+4. On Render, open the service's **Environment** page and add `GOOGLE_SERVICE_ACCOUNT_JSON`
+   with the whole content of that file as its value. Save; the service restarts.
+5. In DataHub, the Client model page of a project now shows the service account's email address.
+   Share the model's Google Sheet with that address as a **Viewer**, paste the sheet's link, and
+   press **Check the sheet for changes**.
+
+DataHub can only read sheets that were shared with that address, and it never writes to them.
+
 ## Settings
 
 All settings are environment variables; see `backend/.env.example`. Secrets are never stored in this repository.
@@ -96,6 +118,7 @@ All settings are environment variables; see `backend/.env.example`. Secrets are 
 | `MAX_UPLOAD_MB` | Largest upload |
 | `STORAGE_BACKEND` | `local` (temporary) or `s3` |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM` | Optional: send confirmation links by email |
+| `GOOGLE_SERVICE_ACCOUNT_JSON` | Optional: the service account key that lets DataHub read model sheets |
 | `PUBLIC_URL` | Address used in emailed links (on Render it is detected automatically) |
 
 ## Working on it locally

@@ -1,0 +1,145 @@
+import io
+
+from app import clientmodel as cm
+
+HEADER = cm.COLUMNS
+MODEL = [HEADER,
+         ["contact_id", "Contact ID", "integer", "", "yes", "", 1, "", "yes", "id", ""],
+         ["name", "Full name", "text", "", "yes", "", "", "", "", "", ""],
+         ["city", "City", "text", "", "", "", "", "", "", "town", ""],
+         ["status", "", "choice", "", "", "active, inactive", "", "", "", "", ""],
+         ["value", "", "number", "EUR", "", "", 0, 1000, "", "", ""]]
+
+
+def xlsx(rows, title="Variables"):
+    from openpyxl import Workbook
+    wb = Workbook()
+    wb.active.title = title
+    for r in rows:
+        wb.active.append(r)
+    b = io.BytesIO()
+    wb.save(b)
+    return b.getvalue()
+
+
+def csv(rows):
+    return ("\n".join(",".join(str(c) for c in r) for r in rows) + "\n").encode()
+
+
+def draft(client, w, rows):
+    return client.post(f"/api/projects/{w.p1}/model/upload", files={"file": ("model.xlsx", xlsx(rows))})
+
+
+def publish(client, w, rows=MODEL):
+    assert draft(client, w, rows).status_code == 200
+    return client.post(f"/api/projects/{w.p1}/model/publish", json={})
+
+
+def model(client, w):
+    return client.get(f"/api/projects/{w.p1}/model").json()
+
+
+def test_parse_reports_problems_in_plain_words():
+    bad = [HEADER, ["a", "", "decimal", "", "", "", "", "", "", "", ""], ["A", "", "text", "", "", "", "", "", "", "", ""],
+           ["", "", "text", "", "", "", "", "", "", "", ""], ["c", "", "choice", "", "", "", "", "", "", "", ""],
+           ["d", "", "number", "", "", "", 5, 1, "", "", ""], ["e", "", "text", "", "", "", "", "", "", "d", ""]]
+    variables, errors = cm.parse_model(bad)
+    text = " ".join(errors)
+    for expected in ("not known", "already used", "has no name", "needs a list", "min is larger", "also a name"):
+        assert expected in text
+    assert cm.parse_model([["x", "y"]])[1] and cm.parse_model([])[1]
+
+
+def test_only_pm_and_above_manage_the_model(w):
+    assert draft(w.emp, w, MODEL).status_code == 403
+    assert draft(w.outsider, w, MODEL).status_code == 404
+    assert draft(w.mgr2, w, MODEL).status_code == 404
+    assert w.emp.post(f"/api/projects/{w.p1}/model/publish", json={}).status_code == 403
+    assert w.emp.put(f"/api/projects/{w.p1}/model/connection", json={"sheet_url": "x"}).status_code == 403
+    assert publish(w.pm, w).json() == {"version_no": 1}
+    seen = model(w.emp2, w)                    # members can read the published model, not drafts or history
+    assert seen["current"]["version_no"] == 1 and seen["versions"] == [] and seen["service_account_email"] is None
+
+
+def test_publish_flow_diff_versions_and_restore(w):
+    assert w.pm.post(f"/api/projects/{w.p1}/model/publish", json={}).status_code == 409      # nothing checked yet
+    broken = [r[:] for r in MODEL]
+    broken[1][2] = "decimal"
+    assert draft(w.pm, w, broken).json()["errors"] == 1
+    assert w.pm.post(f"/api/projects/{w.p1}/model/publish", json={}).status_code == 409      # problems block publishing
+    assert publish(w.pm, w).status_code == 200
+    assert publish(w.pm, w).status_code == 409                                               # unchanged
+    v2 = [r[:] for r in MODEL[:-1]] + [["email", "", "text", "", "", "", "", "", "", "", ""]]
+    v2[3][4] = "yes"
+    assert draft(w.pm, w, v2).status_code == 200
+    changes = model(w.pm, w)["draft"]["changes"]
+    assert changes["added"] == ["email"] and changes["removed"] == ["value"]
+    assert changes["changed"] == [{"name": "city", "fields": [{"field": "required", "from": False, "to": True}]}]
+    assert w.pm.post(f"/api/projects/{w.p1}/model/publish", json={"note": "added email"}).json() == {"version_no": 2}
+    assert w.pm.post(f"/api/projects/{w.p1}/model/versions/2/restore").status_code == 409
+    assert w.pm.post(f"/api/projects/{w.p1}/model/versions/1/restore").json() == {"version_no": 3}
+    m = model(w.pm, w)
+    assert [v["version_no"] for v in m["versions"]] == [3, 2, 1]
+    assert [v["name"] for v in m["current"]["variables"]][-1] == "value"
+    actions = [i["action"] for i in w.admin.get("/api/audit").json()["items"]]
+    assert {"Model checked", "Model published", "Model restored"} <= set(actions)
+
+
+def test_google_sheet_connection(w, monkeypatch):
+    assert w.pm.put(f"/api/projects/{w.p1}/model/connection", json={"sheet_url": "https://example.com/x"}).status_code == 400
+    assert w.pm.post(f"/api/projects/{w.p1}/model/fetch").status_code == 409                # not connected
+    url = "https://docs.google.com/spreadsheets/d/1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789/edit#gid=0"
+    assert w.pm.put(f"/api/projects/{w.p1}/model/connection", json={"sheet_url": url}).status_code == 200
+    assert w.pm.post(f"/api/projects/{w.p1}/model/fetch").status_code == 409                # no service account on the site
+    asked = []
+    monkeypatch.setattr(cm, "fetch_google", lambda sheet_id: asked.append(sheet_id) or MODEL)
+    assert w.pm.post(f"/api/projects/{w.p1}/model/fetch").json() == {"variables": 5, "errors": 0}
+    assert asked == ["1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789"]
+    assert model(w.pm, w)["draft"]["source"] == "Google Sheet"
+
+
+def test_mapping_checks_and_remembered_columns(w):
+    publish(w.pm, w)
+    data = [["ID", "Full name", "Town", "status", "value", "Notes"],
+            [1, "Ada", "Porto", "active", 100, "x"], [2, "", "Lisbon", "paused", 5000, ""], ["three", "Cy", "Faro", "", "n/a", ""]]
+    fid = w.upload(w.emp, name="contacts.csv", content=csv(data)).json()["id"]
+    m = w.emp.get(f"/api/files/{fid}/mapping").json()
+    cols = {c["column"]: (c["variable"], c["how"]) for c in m["sheets"][0]["columns"]}
+    assert cols == {"ID": ("contact_id", "alias"), "Full name": ("name", "label"), "Town": ("city", "alias"),
+                    "status": ("status", "name"), "value": ("value", "name"), "Notes": ("", "none")}
+    assert m["status"] == "needs_review" and m["unmapped"] == 1 and m["can_decide"] is False
+    issues = {(i["variable"], i["problem"]): i["count"] for i in m["sheets"][0]["issues"]}
+    assert issues == {("contact_id", "not a number"): 1, ("name", "missing"): 1,
+                      ("status", "not one of the allowed values"): 1, ("value", "above the maximum (1000)"): 1,
+                      ("value", "not a number"): 1}
+    # only a project manager or above decides; the decision is remembered for the project
+    assert w.emp.put(f"/api/files/{fid}/mapping", json={"columns": {"Notes": None}}).status_code == 403
+    assert w.pm.put(f"/api/files/{fid}/mapping", json={"columns": {"Notes": "nope"}}).status_code == 400
+    done = w.pm.put(f"/api/files/{fid}/mapping", json={"columns": {"Notes": None}}).json()
+    assert done["status"] == "mapped" and done["unmapped"] == 0
+    second = w.upload(w.emp, name="more.csv", content=csv([["id", "full name", "NOTES"], [7, "Gil", "hello"], [8, "Hal", ""]])).json()["id"]
+    m2 = w.emp.get(f"/api/files/{second}/mapping").json()
+    assert m2["status"] == "mapped" and m2["sheets"][0]["columns"][2]["how"] == "remembered"
+    listed = {f["name"]: f["status"] for f in model(w.emp, w)["files"]}
+    assert listed == {"contacts.csv": "mapped", "more.csv": "mapped"}
+
+
+def test_existing_files_are_mapped_when_a_model_is_published(w):
+    fid = w.upload(w.emp, name="contacts.csv", content=csv([["id", "name", "postcode"], [1, "Ada", "4000"], [2, "Ben", "1000"]])).json()["id"]
+    assert w.emp.get(f"/api/files/{fid}/mapping").json() is None          # no model yet
+    publish(w.pm, w)
+    m = w.emp.get(f"/api/files/{fid}/mapping").json()
+    assert m["model_version_no"] == 1 and m["unmapped"] == 1
+    # a remembered column in one project means nothing in another
+    w.pm.put(f"/api/files/{fid}/mapping", json={"columns": {"postcode": "city"}})
+    assert w.mgr2.post(f"/api/projects/{w.p2}/model/upload", files={"file": ("m.xlsx", xlsx(MODEL))}).status_code == 200
+    assert w.mgr2.post(f"/api/projects/{w.p2}/model/publish", json={}).status_code == 200
+    other = w.upload(w.mgr2, name="c.csv", content=csv([["id", "name", "postcode"], [5, "Eve", "2000"], [6, "Fay", "3000"]]), project=w.p2).json()["id"]
+    assert w.mgr2.get(f"/api/files/{other}/mapping").json()["unmapped"] == 1
+
+
+def test_template_is_a_valid_model(w):
+    r = w.emp.get("/api/model-template")
+    assert r.status_code == 200
+    variables, errors = cm.parse_model(cm.table_from_file("t.xlsx", r.content))
+    assert errors == [] and len(variables) == 8

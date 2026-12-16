@@ -68,3 +68,16 @@ class FolderIn(BaseModel):
 
 class FolderRename(BaseModel):
     name: str = Field(min_length=1, max_length=200)
+
+
+class SheetLink(BaseModel):
+    sheet_url: str = Field(max_length=500)
+
+
+class PublishIn(BaseModel):
+    note: str = Field(default="", max_length=300)
+
+
+class MappingIn(BaseModel):
+    # column name -> variable name, or null for "not part of the model"
+    columns: dict[str, str | None]

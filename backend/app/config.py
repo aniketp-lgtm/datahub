@@ -32,6 +32,9 @@ class Settings(BaseSettings):
     bootstrap_admin_password: str = ""
     bootstrap_admin_name: str = "Administrator"
 
+    # Google Sheets (client models): the JSON of the service account key, as one value.
+    google_service_account_json: str = ""
+
     smtp_host: str = ""
     smtp_port: int = 587
     smtp_user: str = ""

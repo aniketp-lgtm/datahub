@@ -135,7 +135,7 @@ export default function Files() {
           <h1>{projectId ? p?.name ?? "…" : "All files"}</h1>
           <div className="sub">{projectId ? (p ? `${p.group.name} · your access: ${p.my_role}` : "") : "Every file in the projects you can see."}</div>
         </div>
-        {p && p.my_level >= 2 && <Link className="btn" to={`/access?project=${p.id}`}>Manage access</Link>}
+        {p && <div className="row"><Link className="btn" to={`/projects/${p.id}/model`}>Client model</Link>{p.my_level >= 2 && <Link className="btn" to={`/access?project=${p.id}`}>Manage access</Link>}</div>}
       </div>
 
       {p && p.can_upload && !p.archived && (

@@ -6,7 +6,7 @@ safe to run twice, so it can move to a separate worker queue unchanged.
 import logging
 import uuid
 
-from . import audit, dedupe
+from . import audit, clientmodel, dedupe
 from .config import get_settings
 from .db import SessionLocal
 from .extract import extract_text
@@ -55,3 +55,10 @@ def process_file(file_id: uuid.UUID) -> None:
         except Exception:
             db.rollback()
             log.exception("duplicate check failed for %s", f.id)
+        # 5. Client model: map the spreadsheet's columns to the project's variables and check the values.
+        try:
+            clientmodel.map_file(db, f, None if f.extraction_failed else data)
+            db.commit()
+        except Exception:
+            db.rollback()
+            log.exception("model mapping failed for %s", f.id)

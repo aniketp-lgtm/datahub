@@ -12,6 +12,7 @@ import Access from "./pages/Access";
 import Users from "./pages/Users";
 import Audit from "./pages/Audit";
 import Duplicates from "./pages/Duplicates";
+import Model from "./pages/Model";
 
 const ROLE = { admin: "Administrator", manager: "Manager", user: "Employee" };
 
@@ -87,6 +88,7 @@ export default function App() {
             <Route path="/" element={<Projects />} />
             <Route path="/files" element={<Files />} />
             <Route path="/projects/:projectId" element={<Files />} />
+            <Route path="/projects/:projectId/model" element={<Model />} />
             <Route path="/files/:fileId" element={<FileDetail />} />
             <Route path="/trash" element={<Trash />} />
             <Route path="/duplicates" element={<Duplicates />} />
