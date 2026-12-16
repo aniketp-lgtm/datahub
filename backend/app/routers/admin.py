@@ -134,8 +134,9 @@ def create_group(body: GroupIn, admin: User = Depends(require_admin), db: Sessio
 
 
 @router.post("/sample-data", status_code=201)
-def load_sample_data(admin: User = Depends(require_admin), db: Session = Depends(get_db)):
-    """Test setup only: fills the hub with made-up people, projects and files."""
+def load_sample_data(reset: bool = False, admin: User = Depends(require_admin), db: Session = Depends(get_db)):
+    """Test setup only: fills the hub with made-up people, projects and files.
+    With reset, the sample projects are removed first and loaded fresh; nothing else is touched."""
     if not get_settings().test_mode:
         raise HTTPException(403, "Sample data can only be loaded on the test setup")
-    return sample_data.load(db, admin)
+    return sample_data.load(db, admin, reset=reset)

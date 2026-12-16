@@ -37,9 +37,10 @@ export default function Users() {
   };
 
   const hasSample = (users.data ?? []).some((u) => u.email === "maya.sample@example.com");
-  const loadSample = async () => {
+  const loadSample = async (reset = false) => {
+    if (reset && !window.confirm("Reset the sample data?\n\nThe three sample projects are removed with everything in them, including files you added to them, and loaded again fresh. The six sample people get a new password. Your other projects are not touched.")) return;
     setLoading(true);
-    try { setSample(await api("/admin/sample-data", { method: "POST" })); users.reload(); groups.reload(); }
+    try { setSample(await api("/admin/sample-data" + (reset ? "?reset=true" : ""), { method: "POST" })); users.reload(); groups.reload(); }
     catch (err: any) { toast(err.message); }
     setLoading(false);
   };
@@ -63,12 +64,21 @@ export default function Users() {
             <h2>Sample data</h2>
             <div className="small">Adds six made-up people, three projects with folders and about fifteen files, including some deliberate duplicates. Only available on the test setup.</div>
           </div>
-          <button className="btn" disabled={loading} onClick={loadSample}>{loading ? "Loading, this takes a few seconds…" : "Load sample data"}</button>
+          <button className="btn" disabled={loading} onClick={() => loadSample()}>{loading ? "Loading, this takes a few seconds…" : "Load sample data"}</button>
+        </div>
+      )}
+      {config.test_mode && hasSample && !sample && (
+        <div className="card pad row between">
+          <div>
+            <h2>Sample data</h2>
+            <div className="small">Sample files stop downloading after the site restarts, because storage here is temporary. A reset removes the three sample projects and loads them again with fresh files. Your other projects are not touched.</div>
+          </div>
+          <button className="btn" disabled={loading} onClick={() => loadSample(true)}>{loading ? "Resetting, this takes a few seconds…" : "Reset sample data"}</button>
         </div>
       )}
       {sample && (
         <div className="card pad stack">
-          <h2>Sample data loaded</h2>
+          <h2>Sample data is ready</h2>
           <div>All six sample people share this password. It is shown only now, so note it down:</div>
           <code className="link">{sample.password}</code>
           <div className="scroll"><table>

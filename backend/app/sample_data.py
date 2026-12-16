@@ -12,7 +12,7 @@ import uuid
 import wave
 
 from fastapi import HTTPException
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from . import audit
@@ -179,9 +179,33 @@ def _add_file(db: Session, project: Project, folder: Folder | None, uploader: Us
     return f
 
 
-def load(db: Session, admin: User) -> dict:
-    if db.scalar(select(User).where(User.email == EMAIL.format("maya"))):
+PROJECT_NAMES = ("Harbour Expansion (sample)", "Retail Loyalty Study (sample)", "Battery Market Scan (sample)")
+
+
+def exists(db: Session) -> bool:
+    return db.scalar(select(User.id).where(User.email == EMAIL.format("maya"))) is not None
+
+
+def _remove_projects(db: Session) -> int:
+    """Removes the sample projects with everything in them. Other projects and the audit log stay."""
+    projects = db.scalars(select(Project).where(Project.name.in_(PROJECT_NAMES))).all()
+    storage = get_storage()
+    for p in projects:
+        for key in db.scalars(select(FileVersion.storage_key).join(File, File.id == FileVersion.file_id)
+                              .where(File.project_id == p.id)):
+            storage.delete(key)
+        db.execute(delete(File).where(File.project_id == p.id))
+        db.execute(delete(Project).where(Project.id == p.id))  # access, folders, model and findings go with it
+    db.flush()
+    db.expire_all()
+    return len(projects)
+
+
+def load(db: Session, admin: User, reset: bool = False) -> dict:
+    if exists(db) and not reset:
         raise HTTPException(409, "Sample data has already been loaded")
+    if reset:
+        _remove_projects(db)
     password = secrets.token_urlsafe(9)
     hashed = hash_password(password)
 
@@ -192,13 +216,18 @@ def load(db: Session, admin: User) -> dict:
             g = ProjectGroup(name=name)
             db.add(g)
         groups[name] = g
-    u = {}
-    for key, name, dept, role in PEOPLE:
-        u[key] = User(email=EMAIL.format(key), name=name, department=dept, system_role=role, password_hash=hashed)
-        db.add(u[key])
     db.flush()
-    db.add_all([GroupManager(user_id=u["maya"].id, group_id=groups["Consulting"].id),
-                GroupManager(user_id=u["ravi"].id, group_id=groups["Research"].id)])
+    u = {}
+    for key, name, dept, role in PEOPLE:  # on a reset the same people are reused, with a new password
+        person = db.scalar(select(User).where(User.email == EMAIL.format(key))) or User(email=EMAIL.format(key))
+        person.name, person.department, person.system_role = name, dept, role
+        person.password_hash, person.is_active, person.failed_logins, person.locked_until = hashed, True, 0, None
+        db.add(person)
+        u[key] = person
+    db.flush()
+    for who, group in (("maya", "Consulting"), ("ravi", "Research")):
+        if db.get(GroupManager, (u[who].id, groups[group].id)) is None:
+            db.add(GroupManager(user_id=u[who].id, group_id=groups[group].id))
 
     def project(name, description, group, creator):
         if db.scalar(select(Project).where(Project.group_id == groups[group].id, Project.name == name)):
@@ -269,7 +298,7 @@ def load(db: Session, admin: User) -> dict:
     old = made[-1]  # one file in the trash
     old.deleted_at, old.deleted_by = now(), u["ravi"].id
     audit.log(db, u["ravi"], "File moved to trash", project_id=old.project_id, file_id=old.id, detail=old.name)
-    audit.log(db, admin, "Sample data loaded")
+    audit.log(db, admin, "Sample data reset" if reset else "Sample data loaded")
     db.commit()
     return {"password": password, "projects": 3, "files": len(made),
             "people": [{"name": name, "email": EMAIL.format(key),
