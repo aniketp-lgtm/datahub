@@ -1,0 +1,181 @@
+"""Database tables."""
+import uuid
+from datetime import datetime, timezone
+
+from sqlalchemy import (BigInteger, Boolean, CheckConstraint, Computed, DateTime, ForeignKey, Index, Integer,
+                        String, Text, UniqueConstraint)
+from sqlalchemy.dialects.postgresql import TSVECTOR, UUID
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from .db import Base
+
+SYSTEM_ROLES = ("admin", "manager", "user")
+ACCESS_LEVELS = ("view", "upload", "project_manager")
+FILE_TYPES = ("spreadsheet", "presentation", "pdf", "word", "audio")
+FILE_STATUSES = ("processing", "ready", "rejected")
+
+
+def now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def pk():
+    return mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+
+
+def fk(target: str, **kw):
+    return mapped_column(UUID(as_uuid=True), ForeignKey(target, ondelete=kw.pop("ondelete", "RESTRICT")), **kw)
+
+
+def in_list(col: str, values) -> str:
+    return f"{col} in ({', '.join(repr(v) for v in values)})"
+
+
+class User(Base):
+    __tablename__ = "users"
+    id: Mapped[uuid.UUID] = pk()
+    email: Mapped[str] = mapped_column(String(320), unique=True)  # stored lower-case
+    name: Mapped[str] = mapped_column(String(200))
+    department: Mapped[str] = mapped_column(String(200), default="")
+    password_hash: Mapped[str | None] = mapped_column(String(300))
+    system_role: Mapped[str] = mapped_column(String(20), default="user")
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    verify_token_hash: Mapped[str | None] = mapped_column(String(64), index=True)
+    verify_expires: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    failed_logins: Mapped[int] = mapped_column(Integer, default=0)
+    locked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    __table_args__ = (CheckConstraint(in_list("system_role", SYSTEM_ROLES), name="ck_users_role"),)
+
+
+class ProjectGroup(Base):
+    __tablename__ = "project_groups"
+    id: Mapped[uuid.UUID] = pk()
+    name: Mapped[str] = mapped_column(String(200), unique=True)
+
+
+class GroupManager(Base):
+    __tablename__ = "group_managers"
+    user_id: Mapped[uuid.UUID] = fk("users.id", primary_key=True, ondelete="CASCADE")
+    group_id: Mapped[uuid.UUID] = fk("project_groups.id", primary_key=True, ondelete="CASCADE")
+
+
+class Project(Base):
+    __tablename__ = "projects"
+    id: Mapped[uuid.UUID] = pk()
+    name: Mapped[str] = mapped_column(String(200))
+    description: Mapped[str] = mapped_column(Text, default="")
+    group_id: Mapped[uuid.UUID] = fk("project_groups.id", index=True)
+    archived: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_by: Mapped[uuid.UUID] = fk("users.id")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    group: Mapped[ProjectGroup] = relationship()
+    __table_args__ = (UniqueConstraint("group_id", "name", name="uq_projects_group_name"),)
+
+
+class ProjectAccess(Base):
+    __tablename__ = "project_access"
+    user_id: Mapped[uuid.UUID] = fk("users.id", primary_key=True, ondelete="CASCADE")
+    project_id: Mapped[uuid.UUID] = fk("projects.id", primary_key=True, ondelete="CASCADE")
+    level: Mapped[str] = mapped_column(String(20))
+    granted_by: Mapped[uuid.UUID] = fk("users.id")
+    granted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    __table_args__ = (CheckConstraint(in_list("level", ACCESS_LEVELS), name="ck_access_level"),)
+
+
+class AccessRequest(Base):
+    __tablename__ = "access_requests"
+    id: Mapped[uuid.UUID] = pk()
+    user_id: Mapped[uuid.UUID] = fk("users.id", ondelete="CASCADE")
+    project_id: Mapped[uuid.UUID] = fk("projects.id", ondelete="CASCADE", index=True)
+    level: Mapped[str] = mapped_column(String(20))
+    status: Mapped[str] = mapped_column(String(20), default="pending")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    decided_by: Mapped[uuid.UUID | None] = fk("users.id", nullable=True)
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    __table_args__ = (
+        CheckConstraint("level in ('view', 'upload')", name="ck_request_level"),
+        CheckConstraint("status in ('pending', 'approved', 'declined')", name="ck_request_status"),
+    )
+
+
+class Folder(Base):
+    __tablename__ = "folders"
+    id: Mapped[uuid.UUID] = pk()
+    project_id: Mapped[uuid.UUID] = fk("projects.id", ondelete="CASCADE", index=True)
+    parent_id: Mapped[uuid.UUID | None] = fk("folders.id", nullable=True, ondelete="CASCADE")
+    name: Mapped[str] = mapped_column(String(200))
+
+
+class File(Base):
+    __tablename__ = "files"
+    id: Mapped[uuid.UUID] = pk()
+    project_id: Mapped[uuid.UUID] = fk("projects.id", index=True)
+    folder_id: Mapped[uuid.UUID | None] = fk("folders.id", nullable=True, ondelete="SET NULL")
+    name: Mapped[str] = mapped_column(String(300))
+    file_type: Mapped[str] = mapped_column(String(20))
+    mime_type: Mapped[str] = mapped_column(String(200), default="application/octet-stream")
+    size_bytes: Mapped[int] = mapped_column(BigInteger)
+    checksum: Mapped[str] = mapped_column(String(64), index=True)
+    storage_key: Mapped[str] = mapped_column(String(300))
+    status: Mapped[str] = mapped_column(String(20), default="processing")
+    status_note: Mapped[str] = mapped_column(String(300), default="")
+    extraction_failed: Mapped[bool] = mapped_column(Boolean, default=False)
+    current_version: Mapped[int] = mapped_column(Integer, default=1)
+    uploaded_by: Mapped[uuid.UUID] = fk("users.id")
+    uploaded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    deleted_by: Mapped[uuid.UUID | None] = fk("users.id", nullable=True)
+    extracted_text: Mapped[str | None] = mapped_column(Text)
+    search_vector = mapped_column(
+        TSVECTOR, Computed("to_tsvector('english', name || ' ' || coalesce(extracted_text, ''))", persisted=True))
+    project: Mapped[Project] = relationship()
+    uploader: Mapped[User] = relationship(foreign_keys=[uploaded_by])
+    tags: Mapped[list["Tag"]] = relationship(secondary="file_tags", order_by="Tag.name")
+    versions: Mapped[list["FileVersion"]] = relationship(order_by="FileVersion.version_no", cascade="all, delete-orphan")
+    __table_args__ = (
+        CheckConstraint(in_list("file_type", FILE_TYPES), name="ck_files_type"),
+        CheckConstraint(in_list("status", FILE_STATUSES), name="ck_files_status"),
+        Index("ix_files_search", "search_vector", postgresql_using="gin"),
+    )
+
+
+class FileVersion(Base):
+    __tablename__ = "file_versions"
+    id: Mapped[uuid.UUID] = pk()
+    file_id: Mapped[uuid.UUID] = fk("files.id", ondelete="CASCADE", index=True)
+    version_no: Mapped[int] = mapped_column(Integer)
+    storage_key: Mapped[str] = mapped_column(String(300))
+    size_bytes: Mapped[int] = mapped_column(BigInteger)
+    checksum: Mapped[str] = mapped_column(String(64))
+    uploaded_by: Mapped[uuid.UUID] = fk("users.id")
+    uploaded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    uploader: Mapped[User] = relationship()
+    __table_args__ = (UniqueConstraint("file_id", "version_no", name="uq_file_version"),)
+
+
+class Tag(Base):
+    __tablename__ = "tags"
+    id: Mapped[uuid.UUID] = pk()
+    name: Mapped[str] = mapped_column(String(60), unique=True)  # stored lower-case
+
+
+class FileTag(Base):
+    __tablename__ = "file_tags"
+    file_id: Mapped[uuid.UUID] = fk("files.id", primary_key=True, ondelete="CASCADE")
+    tag_id: Mapped[uuid.UUID] = fk("tags.id", primary_key=True, ondelete="CASCADE")
+
+
+class AuditLog(Base):
+    """Append-only. The API has no endpoint that updates or deletes rows here."""
+    __tablename__ = "audit_log"
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, index=True)
+    user_id: Mapped[uuid.UUID | None] = fk("users.id", nullable=True)
+    action: Mapped[str] = mapped_column(String(60), index=True)
+    project_id: Mapped[uuid.UUID | None] = fk("projects.id", nullable=True, ondelete="SET NULL", index=True)
+    file_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    detail: Mapped[str] = mapped_column(Text, default="")
+    user: Mapped[User | None] = relationship()
+    project: Mapped[Project | None] = relationship()

@@ -1,0 +1,52 @@
+"""Settings, read from environment variables (see .env.example)."""
+from functools import lru_cache
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+    database_url: str = "postgresql://postgres@127.0.0.1:5433/datahub_dev"
+    secret_key: str = "dev-only-change-me-dev-only-change-me"
+    # test_mode: background jobs run inside the API process, the virus scan is
+    # skipped (and logged as skipped), verification links are shown to the admin.
+    test_mode: bool = True
+    cookie_secure: bool = False
+    session_hours: int = 12
+    verify_link_hours: int = 24
+    max_upload_mb: int = 500
+    trash_days: int = 30
+    public_url: str = "http://localhost:8000"
+
+    storage_backend: str = "local"  # "local" or "s3"
+    local_storage_dir: str = "./storage"
+    s3_bucket: str = ""
+    s3_region: str = ""
+    s3_endpoint_url: str = ""
+    download_link_seconds: int = 300
+
+    bootstrap_admin_email: str = ""
+    bootstrap_admin_password: str = ""
+    bootstrap_admin_name: str = "Administrator"
+
+    smtp_host: str = ""
+    smtp_port: int = 587
+    smtp_user: str = ""
+    smtp_password: str = ""
+    smtp_from: str = ""
+
+    static_dir: str = "../frontend/dist"
+
+    @property
+    def sqlalchemy_url(self) -> str:
+        url = self.database_url
+        for prefix in ("postgres://", "postgresql://"):
+            if url.startswith(prefix):
+                return "postgresql+psycopg://" + url[len(prefix):]
+        return url
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()

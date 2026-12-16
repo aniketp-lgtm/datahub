@@ -1,0 +1,60 @@
+import uuid
+from typing import Literal
+
+from pydantic import BaseModel, EmailStr, Field
+
+
+class LoginIn(BaseModel):
+    email: EmailStr
+    password: str
+
+
+class VerifyIn(BaseModel):
+    token: str
+    password: str = Field(min_length=10, max_length=200)
+
+
+class UserCreate(BaseModel):
+    email: EmailStr
+    name: str = Field(min_length=1, max_length=200)
+    department: str = Field(default="", max_length=200)
+    system_role: Literal["admin", "manager", "user"] = "user"
+    group_ids: list[uuid.UUID] = []
+
+
+class UserUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    department: str | None = Field(default=None, max_length=200)
+    system_role: Literal["admin", "manager", "user"] | None = None
+    is_active: bool | None = None
+    group_ids: list[uuid.UUID] | None = None
+
+
+class GroupIn(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+
+
+class ProjectCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    description: str = ""
+    group_id: uuid.UUID
+
+
+class ProjectUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    description: str | None = None
+    archived: bool | None = None
+
+
+class GrantIn(BaseModel):
+    level: Literal["view", "upload", "project_manager"]
+
+
+class AccessRequestIn(BaseModel):
+    project_id: uuid.UUID
+    level: Literal["view", "upload"] = "view"
+
+
+class FileUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=300)
+    tags: list[str] | None = None

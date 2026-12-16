@@ -1,0 +1,105 @@
+import logging
+import os
+from contextlib import asynccontextmanager
+from datetime import timedelta
+
+from fastapi import FastAPI, Request
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from sqlalchemy import select
+
+from . import audit
+from .config import get_settings
+from .db import SessionLocal
+from .models import File, User, now
+from .routers import access, admin, audit as audit_router, auth, files, projects
+from .security import hash_password
+
+log = logging.getLogger("datahub")
+
+
+def bootstrap_admin() -> None:
+    """Creates the first administrator from the environment, once."""
+    s = get_settings()
+    if not (s.bootstrap_admin_email and s.bootstrap_admin_password):
+        return
+    with SessionLocal() as db:
+        if db.scalar(select(User).where(User.system_role == "admin").limit(1)):
+            return
+        admin_user = User(email=s.bootstrap_admin_email.lower(), name=s.bootstrap_admin_name, system_role="admin",
+                          password_hash=hash_password(s.bootstrap_admin_password))
+        db.add(admin_user)
+        db.flush()
+        audit.log(db, admin_user, "First administrator created")
+        db.commit()
+
+
+def empty_old_trash() -> None:
+    """Removes files that have been in the trash longer than the retention period."""
+    cutoff = now() - timedelta(days=get_settings().trash_days)
+    with SessionLocal() as db:
+        for f in db.scalars(select(File).where(File.deleted_at < cutoff)):
+            files.purge(db, f, None)
+        db.commit()
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    s = get_settings()
+    if not s.test_mode and s.secret_key.startswith("dev-only"):
+        raise RuntimeError("SECRET_KEY must be set")
+    try:
+        bootstrap_admin()
+        empty_old_trash()
+    except Exception:  # e.g. migrations not applied yet
+        log.exception("startup tasks failed")
+    yield
+
+
+app = FastAPI(title="DataHub", lifespan=lifespan, docs_url="/api/docs", openapi_url="/api/openapi.json")
+
+
+@app.middleware("http")
+async def guard(request: Request, call_next):
+    # Changes must come from our own pages: a custom header cannot be sent by a
+    # plain cross-site form, which blocks cross-site request forgery.
+    if request.url.path.startswith("/api/") and request.method not in ("GET", "HEAD", "OPTIONS"):
+        if request.headers.get("x-datahub") != "1":
+            return JSONResponse({"detail": "Missing request header"}, status_code=400)
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "same-origin"
+    if request.url.path.startswith("/api/"):
+        response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@app.get("/api/health")
+def health():
+    return {"ok": True}
+
+
+@app.get("/api/config")
+def public_config():
+    s = get_settings()
+    return {"test_mode": s.test_mode, "max_upload_mb": s.max_upload_mb,
+            "temporary_storage": s.storage_backend != "s3"}
+
+
+for r in (auth.router, admin.router, projects.router, access.router, files.router, audit_router.router):
+    app.include_router(r)
+
+# The built website (frontend/dist) is served by the same service.
+_static = os.path.abspath(get_settings().static_dir)
+if os.path.isdir(_static):
+    app.mount("/assets", StaticFiles(directory=os.path.join(_static, "assets")), name="assets")
+
+    @app.get("/{path:path}", include_in_schema=False)
+    def spa(path: str):
+        if path.startswith("api/"):
+            return JSONResponse({"detail": "Not found"}, status_code=404)
+        candidate = os.path.abspath(os.path.join(_static, path))
+        if path and candidate.startswith(_static + os.sep) and os.path.isfile(candidate):
+            return FileResponse(candidate)
+        return FileResponse(os.path.join(_static, "index.html"))

@@ -1,0 +1,43 @@
+"""Background work for an upload: scan, extract text, index, mark ready.
+
+Phase 1 runs this inside the API process (FastAPI background task). The function is
+safe to run twice, so it can move to a separate worker queue unchanged.
+"""
+import logging
+import uuid
+
+from . import audit
+from .config import get_settings
+from .db import SessionLocal
+from .extract import extract_text
+from .models import File, now
+from .storage import get_storage
+
+log = logging.getLogger("datahub.processing")
+
+
+def process_file(file_id: uuid.UUID) -> None:
+    with SessionLocal() as db:
+        f = db.get(File, file_id)
+        if f is None or f.deleted_at is not None:
+            return
+        # 1. Virus scan. Not available on the free test setup.
+        if get_settings().test_mode:
+            audit.log(db, None, "Virus scan skipped (test mode)", project_id=f.project_id, file_id=f.id, detail=f.name)
+        else:
+            f.status, f.status_note = "rejected", "No virus scanner is configured"
+            audit.log(db, None, "File rejected", project_id=f.project_id, file_id=f.id, detail=f.status_note)
+            db.commit()
+            return
+        # 2. Text extraction. A failure still leaves the file usable by name and tags.
+        try:
+            with get_storage().open(f.storage_key) as src:
+                f.extracted_text = extract_text(f.name, f.file_type, src)
+            f.extraction_failed = False
+        except Exception as exc:  # corrupt or unreadable file
+            log.warning("extraction failed for %s: %s", f.id, exc)
+            f.extracted_text, f.extraction_failed = None, True
+            audit.log(db, None, "Text extraction failed", project_id=f.project_id, file_id=f.id, detail=f.name)
+        # 3. The search index is a generated column, so saving the text indexes it.
+        f.status, f.status_note, f.updated_at = "ready", "", now()
+        db.commit()
