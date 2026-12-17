@@ -267,6 +267,34 @@ class FileMapping(Base):
     file: Mapped[File] = relationship()
 
 
+class Notification(Base):
+    __tablename__ = "notifications"
+    id: Mapped[uuid.UUID] = pk()
+    user_id: Mapped[uuid.UUID] = fk("users.id", ondelete="CASCADE")
+    kind: Mapped[str] = mapped_column(String(40))
+    title: Mapped[str] = mapped_column(String(300))
+    body: Mapped[str] = mapped_column(String(500), default="")
+    link: Mapped[str] = mapped_column(String(300), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    __table_args__ = (Index("ix_notifications_user", "user_id", "created_at"),)
+
+
+class Register(Base):
+    """A Google Sheet that DataHub keeps filled with a read-only mirror of its registers.
+    project_id empty = the company-wide register; otherwise the register of one project."""
+    __tablename__ = "registers"
+    id: Mapped[uuid.UUID] = pk()
+    project_id: Mapped[uuid.UUID | None] = fk("projects.id", nullable=True, ondelete="CASCADE", unique=True)
+    sheet_url: Mapped[str] = mapped_column(String(500))
+    sheet_id: Mapped[str] = mapped_column(String(200), unique=True)  # one sheet holds one register
+    dirty: Mapped[bool] = mapped_column(Boolean, default=True)  # something changed since the last sync
+    last_synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_error: Mapped[str] = mapped_column(String(500), default="")
+    set_by: Mapped[uuid.UUID | None] = fk("users.id", nullable=True)
+    project: Mapped[Project | None] = relationship()
+
+
 class AuditLog(Base):
     """Append-only. The API has no endpoint that updates or deletes rows here."""
     __tablename__ = "audit_log"

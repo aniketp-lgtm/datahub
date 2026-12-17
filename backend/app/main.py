@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import os
 from contextlib import asynccontextmanager
@@ -12,7 +13,7 @@ from . import audit
 from .config import get_settings
 from .db import SessionLocal
 from .models import File, User, now
-from .routers import access, admin, audit as audit_router, auth, duplicates, files, folders, model, projects
+from .routers import access, admin, audit as audit_router, auth, duplicates, files, folders, model, notifications, projects, registers
 from .security import hash_password
 
 log = logging.getLogger("datahub")
@@ -43,6 +44,21 @@ def empty_old_trash() -> None:
         db.commit()
 
 
+async def _keep_registers_fresh():
+    """Every few minutes, registers with changes are written to their Google Sheet again.
+    Once a day every register is rewritten in full, which repairs anything edited by hand."""
+    from . import registers as reg
+    ticks = 0
+    while True:
+        await asyncio.sleep(get_settings().register_sync_seconds)
+        ticks += 1
+        full = ticks % max(1, 86400 // get_settings().register_sync_seconds) == 0
+        try:
+            await asyncio.to_thread(reg.sync_pending, full)
+        except Exception:
+            log.exception("register sync failed")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     s = get_settings()
@@ -53,7 +69,9 @@ async def lifespan(app: FastAPI):
         empty_old_trash()
     except Exception:  # e.g. migrations not applied yet
         log.exception("startup tasks failed")
+    task = asyncio.create_task(_keep_registers_fresh())
     yield
+    task.cancel()
 
 
 app = FastAPI(title="DataHub", lifespan=lifespan, docs_url="/api/docs", openapi_url="/api/openapi.json")
@@ -68,7 +86,8 @@ async def guard(request: Request, call_next):
             return JSONResponse({"detail": "Missing request header"}, status_code=400)
     response = await call_next(request)
     response.headers["X-Content-Type-Options"] = "nosniff"
-    response.headers["X-Frame-Options"] = "DENY"
+    # Only our own pages may embed anything, and only the signed file links (the PDF preview).
+    response.headers["X-Frame-Options"] = "SAMEORIGIN" if request.url.path.startswith("/api/files/raw/") else "DENY"
     response.headers["Referrer-Policy"] = "same-origin"
     if request.url.path.startswith("/api/"):
         response.headers["Cache-Control"] = "no-store"
@@ -88,7 +107,7 @@ def public_config():
 
 
 for r in (auth.router, admin.router, projects.router, access.router, files.router, folders.router,
-          duplicates.router, model.router, audit_router.router):
+          duplicates.router, model.router, notifications.router, registers.router, audit_router.router):
     app.include_router(r)
 
 # The built website (frontend/dist) is served by the same service.

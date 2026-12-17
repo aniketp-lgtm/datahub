@@ -40,9 +40,21 @@ until the move to production hosting.
     values are checked against the rules. Columns that match nothing wait for a project manager, and
     the choice is remembered for that project only.
 
-Not built yet: virus scan and audio transcription (need a paid worker), email sending
-(the administrator is shown the link instead, unless SMTP is configured), the AI layer,
-the Google Sheets registers, notifications, preview.
+## Added in phase 3
+
+- **Preview.** PDFs and audio open on the file page through a short-lived link. Word, PowerPoint and
+  spreadsheets are shown as a plain rendering (text, slides, the first 100 rows). A preview needs the
+  same access as a download and is logged the same way.
+- **Notifications** inside the site: access given, changed or removed; access requests and their
+  outcome; possible duplicates; columns waiting to be matched. Nobody is notified of their own action.
+- **Google Sheets registers.** DataHub writes a copy of its registers (projects, access, files, audit
+  log) into Google Sheets: one company-wide sheet and, optionally, one per project that holds that
+  project only. Sheets with changes are rewritten every few minutes and all of them once a day, so
+  edits made by hand in a sheet do not last. File contents are never written.
+
+Not built: virus scan and audio transcription (need a paid worker) and email sending (the
+administrator is shown the confirmation link instead, unless SMTP is configured). Notifications are
+in-site only.
 
 ## How it is put together
 
@@ -103,7 +115,12 @@ Every push to `main` redeploys the site.
    Share the model's Google Sheet with that address as a **Viewer**, paste the sheet's link, and
    press **Check the sheet for changes**.
 
-DataHub can only read sheets that were shared with that address, and it never writes to them.
+DataHub only reads model sheets, and only those shared with that address.
+
+For the **registers** (Sheets registers in the admin menu): create an empty Google Sheet, share it with
+the same address as an **Editor**, and paste its link. Use a separate sheet for each register. Whoever
+can open a register sheet can read all of it, so share the company-wide one only with people who may
+see every project.
 
 ## Settings
 
@@ -118,7 +135,7 @@ All settings are environment variables; see `backend/.env.example`. Secrets are 
 | `MAX_UPLOAD_MB` | Largest upload |
 | `STORAGE_BACKEND` | `local` (temporary) or `s3` |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM` | Optional: send confirmation links by email |
-| `GOOGLE_SERVICE_ACCOUNT_JSON` | Optional: the service account key that lets DataHub read model sheets |
+| `GOOGLE_SERVICE_ACCOUNT_JSON` | Optional: the service account key that lets DataHub read model sheets and write registers |
 | `PUBLIC_URL` | Address used in emailed links (on Render it is detected automatically) |
 
 ## Working on it locally

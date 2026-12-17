@@ -3,6 +3,7 @@ import { Link, useNavigate, useParams } from "react-router-dom";
 import { api, day, FileRow, Finding, Folder, size, TYPE_LABEL, when } from "../api";
 import FindingCard from "../Finding";
 import MappingPanel from "../Mapping";
+import Preview from "../Preview";
 import { Status, TypeTag, useApp, useLoad } from "../ctx";
 
 type Detail = FileRow & { versions: { version_no: number; size_bytes: number; uploaded_at: string; uploader: string }[]; text_preview: string | null; duplicates: Finding[] };
@@ -84,15 +85,11 @@ export default function FileDetail() {
       {d.file_type === "spreadsheet" && d.status === "ready" && !trashed && <MappingPanel key={d.updated_at} fileId={d.id} projectId={d.project.id} />}
       <div className="split">
         <div className="wide stack">
-          <div className="card">
-            <div className="pad"><h2>Text found in the file</h2><div className="small">This is the text DataHub searches. It is not a full preview of the file.</div></div>
-            <div className="pad" style={{ borderTop: "1px solid var(--line)" }}>
-              {d.text_preview ? <pre className="preview">{d.text_preview}{d.text_preview.length >= 3000 ? "…" : ""}</pre>
-                : <div className="small">{d.file_type === "audio" ? "Audio transcription is not switched on in this phase. The file can be found by name and tags."
-                  : d.extraction_failed ? "The text of this file could not be read. It can still be found by name and tags."
-                  : d.status === "processing" ? "Still processing…" : "No text was found in this file."}</div>}
-            </div>
-          </div>
+          {d.status === "ready" && !trashed
+            ? <Preview key={`${d.id}-${d.current_version}`} fileId={d.id} name={d.name} />
+            : <div className="card empty">{d.status === "processing" ? "Still processing…" : trashed ? "Restore the file to preview it." : "No preview."}</div>}
+          {d.file_type === "audio" && <div className="small">Audio transcription is not switched on yet, so this file is found by name and tags only.</div>}
+          {d.extraction_failed && d.file_type !== "audio" && <div className="small">The text of this file could not be read, so it is found by name and tags only.</div>}
           <div className="card scroll">
             <div className="pad"><h2>Versions</h2></div>
             <table>

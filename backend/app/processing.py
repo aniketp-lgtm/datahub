@@ -6,11 +6,11 @@ safe to run twice, so it can move to a separate worker queue unchanged.
 import logging
 import uuid
 
-from . import audit, clientmodel, dedupe
+from . import audit, clientmodel, dedupe, notify
 from .config import get_settings
 from .db import SessionLocal
 from .extract import extract_text
-from .models import File, now
+from .models import File, FileMapping, now
 from .storage import get_storage
 
 log = logging.getLogger("datahub.processing")
@@ -51,6 +51,9 @@ def process_file(file_id: uuid.UUID) -> None:
             if found:
                 audit.log(db, None, "Possible duplicates found", project_id=f.project_id, file_id=f.id,
                           detail=f"{f.name}: {found} to review")
+                notify.send(db, [f.uploaded_by, *notify.deciders(db, f.project)], "duplicate",
+                            f"Possible duplicates: {f.name}", f"{found} to review in {f.project.name}.",
+                            f"/files/{f.id}")
             db.commit()
         except Exception:
             db.rollback()
@@ -58,6 +61,12 @@ def process_file(file_id: uuid.UUID) -> None:
         # 5. Client model: map the spreadsheet's columns to the project's variables and check the values.
         try:
             clientmodel.map_file(db, f, None if f.extraction_failed else data)
+            db.flush()
+            mapping = db.get(FileMapping, f.id)
+            if mapping is not None and mapping.unmapped:
+                notify.send(db, notify.deciders(db, f.project), "mapping", f"Columns to match: {f.name}",
+                            f"{mapping.unmapped} column(s) match no variable of the model in {f.project.name}.",
+                            f"/files/{f.id}")
             db.commit()
         except Exception:
             db.rollback()

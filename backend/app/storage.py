@@ -38,10 +38,14 @@ class LocalStorage:
         except FileNotFoundError:
             pass
 
-    def signed_url(self, key: str, filename: str, mime: str) -> str:
+    def path(self, key: str) -> str:
+        return self._path(key)
+
+    def signed_url(self, key: str, filename: str, mime: str, inline: bool = False) -> str:
         # A short-lived token for our own /api/files/raw endpoint.
         s = get_settings()
-        token = make_jwt({"kind": "download", "key": key, "name": filename, "mime": mime}, s.download_link_seconds)
+        token = make_jwt({"kind": "download", "key": key, "name": filename, "mime": mime, "inline": inline},
+                         s.download_link_seconds)
         return f"/api/files/raw/{token}"
 
 
@@ -61,12 +65,12 @@ class S3Storage:
     def delete(self, key: str) -> None:
         self.client.delete_object(Bucket=self.bucket, Key=key)
 
-    def signed_url(self, key: str, filename: str, mime: str) -> str:
+    def signed_url(self, key: str, filename: str, mime: str, inline: bool = False) -> str:
         safe = filename.replace('"', "")
         return self.client.generate_presigned_url(
             "get_object",
             Params={"Bucket": self.bucket, "Key": key, "ResponseContentType": mime,
-                    "ResponseContentDisposition": f'attachment; filename="{safe}"'},
+                    "ResponseContentDisposition": f'{"inline" if inline else "attachment"}; filename="{safe}"'},
             ExpiresIn=get_settings().download_link_seconds)
 
 

@@ -1,17 +1,17 @@
 """Files: upload, list/search/filter/sort, detail, download, versions, trash."""
 import hashlib
+import os
 import tempfile
 import uuid
 from datetime import date, datetime, time, timedelta, timezone
-from urllib.parse import quote
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Form, HTTPException, Query, UploadFile
-from fastapi.responses import StreamingResponse
+from fastapi.responses import FileResponse
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from .. import audit
+from .. import audit, preview as preview_mod
 from .. import permissions as perm
 from ..config import get_settings
 from ..db import get_db
@@ -291,13 +291,15 @@ def raw_download(token: str):
         raise HTTPException(403, "This download link has expired. Ask for a new one.")
     storage = get_storage()
     try:
-        storage.open(data["key"]).close()
-    except FileNotFoundError:
+        path = storage.path(data["key"])
+    except AttributeError:
+        raise HTTPException(404, "Not found")
+    if not os.path.isfile(path):
         raise HTTPException(410, "The stored file is missing (temporary storage was cleared).")
-    headers = {"Content-Disposition": f"attachment; filename*=UTF-8''{quote(data['name'])}",
-               "X-Content-Type-Options": "nosniff"}
-    return StreamingResponse(storage.stream(data["key"]), media_type=data.get("mime") or "application/octet-stream",
-                             headers=headers)
+    # FileResponse answers range requests, which audio players need for seeking.
+    return FileResponse(path, media_type=data.get("mime") or "application/octet-stream", filename=data["name"],
+                        content_disposition_type="inline" if data.get("inline") else "attachment",
+                        headers={"X-Content-Type-Options": "nosniff"})
 
 
 @router.get("/files/{file_id}")
@@ -329,6 +331,19 @@ def download(file_id: uuid.UUID, version: int | None = None, user: User = Depend
     db.commit()
     s = get_settings()
     return {"url": get_storage().signed_url(key, f.name, f.mime_type), "expires_in": s.download_link_seconds}
+
+
+@router.get("/files/{file_id}/preview")
+def preview(file_id: uuid.UUID, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """Shows the file in the browser. Same check as a download (view access), and logged the same way."""
+    f = _get_file(db, user, file_id)
+    if f.status != "ready":
+        raise HTTPException(409, "This file is not available yet")
+    out = preview_mod.build(f)
+    if out["kind"] != "none":
+        audit.log(db, user, "File previewed", project_id=f.project_id, file_id=f.id, detail=f.name)
+        db.commit()
+    return out
 
 
 @router.patch("/files/{file_id}")

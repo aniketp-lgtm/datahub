@@ -34,6 +34,7 @@ class Settings(BaseSettings):
 
     # Google Sheets (client models): the JSON of the service account key, as one value.
     google_service_account_json: str = ""
+    register_sync_seconds: int = 300
 
     smtp_host: str = ""
     smtp_port: int = 587

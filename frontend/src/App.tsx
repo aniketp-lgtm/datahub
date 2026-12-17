@@ -13,6 +13,8 @@ import Users from "./pages/Users";
 import Audit from "./pages/Audit";
 import Duplicates from "./pages/Duplicates";
 import Model from "./pages/Model";
+import Notifications from "./pages/Notifications";
+import Registers from "./pages/Registers";
 
 const ROLE = { admin: "Administrator", manager: "Manager", user: "Employee" };
 
@@ -22,6 +24,7 @@ export default function App() {
   const [toastMsg, setToastMsg] = useState("");
   const [pending, setPending] = useState(0);
   const [dupes, setDupes] = useState(0);
+  const [unread, setUnread] = useState(0);
   const location = useLocation();
 
   const refreshMe = useCallback(() => {
@@ -47,6 +50,16 @@ export default function App() {
     api("/duplicates").then((d) => setDupes(d.length)).catch(() => {});
   }, [signedIn, location.pathname]);
 
+  const refreshUnread = useCallback(() => {
+    api("/notifications/count").then((d) => setUnread(d.unread)).catch(() => {});
+  }, []);
+  useEffect(() => {
+    if (!signedIn) return;
+    refreshUnread();
+    const t = window.setInterval(refreshUnread, 60000);
+    return () => window.clearInterval(t);
+  }, [signedIn, location.pathname, refreshUnread]);
+
   const toast = useCallback((m: string) => {
     setToastMsg(m);
     window.setTimeout(() => setToastMsg((cur) => (cur === m ? "" : cur)), 4000);
@@ -67,6 +80,7 @@ export default function App() {
           {config.test_mode && <div className="sample">Test setup · sample data only</div>}
           <NavLink to="/" end className={nav}>Projects</NavLink>
           <NavLink to="/files" className={nav}>All files</NavLink>
+          <NavLink to="/notifications" className={nav}>Notifications{unread > 0 && <span className="count">{unread}</span>}</NavLink>
           {(canManage || dupes > 0) && <NavLink to="/duplicates" className={nav}>Duplicates{dupes > 0 && <span className="count">{dupes}</span>}</NavLink>}
           <NavLink to="/trash" className={nav}>Trash</NavLink>
           {canManage && <div className="sec">MANAGE</div>}
@@ -74,6 +88,7 @@ export default function App() {
           {canManage && <NavLink to="/audit" className={nav}>Audit log</NavLink>}
           {me.system_role === "admin" && <div className="sec">ADMIN</div>}
           {me.system_role === "admin" && <NavLink to="/users" className={nav}>Users and groups</NavLink>}
+          {me.system_role === "admin" && <NavLink to="/registers" className={nav}>Sheets registers</NavLink>}
           <div className="who">
             <div className="name">{me.name}</div>
             <div className="role">{me.system_role === "user" && me.is_project_manager ? "Project manager" : ROLE[me.system_role]}</div>
@@ -92,6 +107,8 @@ export default function App() {
             <Route path="/files/:fileId" element={<FileDetail />} />
             <Route path="/trash" element={<Trash />} />
             <Route path="/duplicates" element={<Duplicates />} />
+            <Route path="/notifications" element={<Notifications onChange={refreshUnread} />} />
+            <Route path="/registers" element={me.system_role === "admin" ? <Registers /> : <Navigate to="/" />} />
             <Route path="/access" element={canManage ? <Access /> : <Navigate to="/" />} />
             <Route path="/audit" element={canManage ? <Audit /> : <Navigate to="/" />} />
             <Route path="/users" element={me.system_role === "admin" ? <Users /> : <Navigate to="/" />} />

@@ -6,7 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from .. import audit
+from .. import audit, notify
 from .. import permissions as perm
 from ..db import get_db
 from ..models import AccessRequest, GroupManager, Project, ProjectAccess, User, now
@@ -14,6 +14,7 @@ from ..schemas import AccessRequestIn, GrantIn
 from ..security import current_user
 
 router = APIRouter(prefix="/api", tags=["access"])
+WORDS = {"view": "View", "upload": "Upload", "project_manager": "Project manager"}
 
 
 def _refuse(db: Session, actor: User, project: Project, what: str, exc: HTTPException):
@@ -83,13 +84,20 @@ def set_access(project_id: uuid.UUID, user_id: uuid.UUID, body: GrantIn,
             other.level, other.granted_by, other.granted_at = "upload", user.id, now()
             audit.log(db, user, "Project manager replaced", project_id=project.id,
                       detail=f"{db.get(User, other.user_id).email} moved to upload")
+            notify.send(db, [other.user_id], "access", f"You are no longer project manager of {project.name}",
+                        f"{user.name} named a new project manager. You keep Upload access.", f"/projects/{project.id}")
     if existing is None:
         db.add(ProjectAccess(user_id=target.id, project_id=project.id, level=body.level, granted_by=user.id))
         audit.log(db, user, "Access granted", project_id=project.id, detail=f"{target.email}: {body.level}")
+        notify.send(db, [target.id], "access", f"You now have {WORDS[body.level]} access to {project.name}",
+                    f"Given by {user.name}.", f"/projects/{project.id}")
     else:
         old = existing.level
         existing.level, existing.granted_by, existing.granted_at = body.level, user.id, now()
         audit.log(db, user, "Access changed", project_id=project.id, detail=f"{target.email}: {old} → {body.level}")
+        if old != body.level:
+            notify.send(db, [target.id], "access", f"Your access to {project.name} is now {WORDS[body.level]}",
+                        f"Changed by {user.name} (it was {WORDS[old]}).", f"/projects/{project.id}")
     db.commit()
     return {"ok": True}
 
@@ -108,6 +116,7 @@ def revoke_access(project_id: uuid.UUID, user_id: uuid.UUID, user: User = Depend
         _refuse(db, user, project, "access revoke", exc)
     db.delete(existing)
     audit.log(db, user, "Access revoked", project_id=project.id, detail=target.email)
+    notify.send(db, [target.id], "access", f"Your access to {project.name} was removed", f"Removed by {user.name}.", "/")
     db.commit()
     return {"ok": True}
 
@@ -127,6 +136,8 @@ def request_access(body: AccessRequestIn, user: User = Depends(current_user), db
     req = AccessRequest(user_id=user.id, project_id=project.id, level=body.level)
     db.add(req)
     audit.log(db, user, "Access requested", project_id=project.id, detail=body.level)
+    notify.send(db, notify.deciders(db, project), "request", f"{user.name} asks for {WORDS[body.level]} access to {project.name}",
+                "Approve or decline it on the Access page.", f"/access?project={project.id}", skip=user.id)
     try:
         db.commit()
     except IntegrityError:  # two clicks at once
@@ -172,11 +183,14 @@ def decide_request(request_id: uuid.UUID, decision: str, user: User = Depends(cu
             db.add(ProjectAccess(user_id=target.id, project_id=project.id, level=req.level, granted_by=user.id))
         req.status = "approved"
         audit.log(db, user, "Access request approved", project_id=project.id, detail=f"{target.email}: {req.level}")
+        notify.send(db, [target.id], "request", f"Your request for {project.name} was approved",
+                    f"You now have {WORDS[req.level]} access. Approved by {user.name}.", f"/projects/{project.id}")
     else:
         if target.id == user.id:
             raise perm.forbidden("You cannot decide your own request")
         req.status = "declined"
         audit.log(db, user, "Access request declined", project_id=project.id, detail=target.email)
+        notify.send(db, [target.id], "request", f"Your request for {project.name} was declined", "", "/")
     req.decided_by, req.decided_at = user.id, now()
     db.commit()
     return {"ok": True}
