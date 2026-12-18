@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { api, query } from "../api";
 import { Status, useLoad } from "../ctx";
+import { FilterToggle } from "../ui";
 
 type Source = { project: { id: string; name: string }; file: { id: string; name: string }; sheet: string; row: number };
 type Contact = { key: string; name: string; email: string; phone: string; company: string; title: string; location: string; sources: Source[]; also: Record<string, string[]> };
@@ -23,6 +24,7 @@ export default function Contacts() {
   const [search, setSearch] = useState("");
   const [f, setF] = useState(START);
   const [page, setPage] = useState(1);
+  const [showFilters, setShowFilters] = useState(false); // phones only
   useEffect(() => {
     const t = window.setTimeout(() => { setSearch(q.trim()); setPage(1); }, 300);
     return () => window.clearTimeout(t);
@@ -41,6 +43,8 @@ export default function Contacts() {
     return [...groups.entries()];
   };
 
+  const fold = "fold" + (showFilters ? " open" : "");
+
   return (
     <>
       <div>
@@ -50,7 +54,8 @@ export default function Contacts() {
       <div className="card pad stack">
         <div className="row">
           <input type="search" style={{ flex: "1 1 260px" }} aria-label="Search contacts" placeholder="Search by name, company, job title, place, email or phone" value={q} onChange={(e) => setQ(e.target.value)} />
-          <label className="field">Sort by
+          <FilterToggle open={showFilters} active={f.project_id !== "" || f.company !== "" || f.has !== "" || f.shared} onToggle={() => setShowFilters(!showFilters)} />
+          <label className={fold + " field"}>Sort by
             <select value={f.sort} onChange={(e) => set({ sort: e.target.value, order: e.target.value === "recent" || e.target.value === "projects" ? "desc" : "asc" })}>
               <option value="name">Name</option>
               <option value="company">Company</option>
@@ -59,14 +64,14 @@ export default function Contacts() {
               <option value="recent">Recently added</option>
             </select>
           </label>
-          <label className="field">Order
+          <label className={fold + " field"}>Order
             <select value={f.order} onChange={(e) => set({ order: e.target.value })}>
               <option value="asc">{f.sort === "recent" ? "Oldest first" : f.sort === "projects" ? "Fewest first" : "A to Z"}</option>
               <option value="desc">{f.sort === "recent" ? "Newest first" : f.sort === "projects" ? "Most first" : "Z to A"}</option>
             </select>
           </label>
         </div>
-        <div className="row">
+        <div className={fold + " row"}>
           <label className="field">Project
             <select value={f.project_id} onChange={(e) => set({ project_id: e.target.value })}>
               <option value="">All my projects</option>

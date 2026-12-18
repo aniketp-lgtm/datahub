@@ -25,6 +25,38 @@ export function Icon({ name, size = 18 }: { name: keyof typeof PATHS | string; s
   );
 }
 
+/** Copies each column heading onto the cells below it (data-label), so that on a phone, where a
+    table is shown as a list of cards, every value can still be shown next to its heading. */
+export function useTableLabels() {
+  useEffect(() => {
+    const label = () => {
+      document.querySelectorAll<HTMLTableElement>("main table:not(.grid-table):not(.diff)").forEach((table) => {
+        const heads = Array.from(table.querySelectorAll("thead th")).map((th) => th.textContent?.trim() ?? "");
+        table.querySelectorAll("tbody tr").forEach((tr) => {
+          Array.from(tr.children).forEach((cell, i) => {
+            const text = heads[i] ?? "";
+            if (cell.getAttribute("data-label") !== text) cell.setAttribute("data-label", text);
+          });
+        });
+      });
+    };
+    label();
+    const seen = new MutationObserver(label);
+    seen.observe(document.body, { childList: true, subtree: true });
+    return () => seen.disconnect();
+  }, []);
+}
+
+/** The button that shows or hides a page's filters on a phone. Hidden on larger screens,
+    where the filters are always visible. */
+export function FilterToggle({ open, active, onToggle, label = "Filters and sorting" }: { open: boolean; active: boolean; onToggle: () => void; label?: string }) {
+  return (
+    <button type="button" className="btn only-phone" aria-expanded={open} onClick={onToggle}>
+      {open ? "Hide filters" : label}{active && !open && <span className="pill">On</span>}
+    </button>
+  );
+}
+
 export type DialogRequest =
   | { kind: "confirm"; title: string; message: string; action: string; danger: boolean; done: (ok: boolean) => void }
   | { kind: "ask"; title: string; label: string; initial: string; action: string; done: (value: string | null) => void };

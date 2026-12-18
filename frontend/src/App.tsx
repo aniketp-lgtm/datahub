@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, NavLink, Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { api, Me } from "./api";
 import { AppCtx, Ctx } from "./ctx";
-import { Dialog, DialogRequest, Icon } from "./ui";
+import { Dialog, DialogRequest, Icon, useTableLabels } from "./ui";
 import Login from "./pages/Login";
 import Verify from "./pages/Verify";
 import Projects from "./pages/Projects";
@@ -32,6 +32,7 @@ export default function App() {
   const [menuOpen, setMenuOpen] = useState(false);     // the account menu
   const account = useRef<HTMLDivElement>(null);
   const location = useLocation();
+  useTableLabels();
 
   const refreshMe = useCallback(() => {
     api<Me>("/auth/me").then(setMe).catch(() => setMe(null));

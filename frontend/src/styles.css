@@ -232,6 +232,7 @@ dialog.dlg::backdrop{background:var(--scrim)}
 .skel{padding:18px;display:flex;flex-direction:column;gap:14px}
 .skel i{display:block;height:12px;border-radius:3px;background:var(--line)}
 .skel i:nth-child(1){width:38%} .skel i:nth-child(2){width:86%} .skel i:nth-child(3){width:72%} .skel i:nth-child(4){width:80%} .skel i:nth-child(5){width:55%}
+.only-phone{display:none}
 .center{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px;color:var(--muted)}
 
 /* ---- 13. Sign-in pages ---- */
@@ -288,8 +289,31 @@ dialog.dlg::backdrop{background:var(--scrim)}
   .login .only-small{display:flex;align-items:center;gap:10px;font-family:var(--display);font-weight:700;font-size:18px;margin-bottom:8px}
   .login .only-small img{width:34px;height:34px}
   .paper{padding:24px 20px}
-  .scroll>table:not(.diff):not(.grid-table){min-width:660px}
+
   .toast{bottom:16px}
+}
+@media (min-width:641px) and (max-width:900px){.scroll>table:not(.diff):not(.grid-table){min-width:660px}}
+/* Phones: filters fold away behind one button, and each table row becomes a card
+   with the column heading shown beside every value. */
+@media (max-width:640px){
+  .only-phone{display:inline-flex;width:100%}
+  .only-phone .pill{margin-left:2px}
+  .fold:not(.open){display:none}
+  .card.pad.row:has(>.only-phone)>.field{flex:1 1 100%}
+  main table:not(.grid-table):not(.diff),main table:not(.grid-table):not(.diff)>tbody{display:block}
+  main table:not(.grid-table):not(.diff)>thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+  main table:not(.grid-table):not(.diff)>tbody>tr{display:flex;flex-direction:column;gap:6px;padding:14px 16px;border-bottom:1px solid var(--line)}
+  main table:not(.grid-table):not(.diff)>tbody>tr:last-child{border-bottom:none}
+  main table:not(.grid-table):not(.diff)>tbody>tr>*{display:grid;grid-template-columns:104px minmax(0,1fr);gap:10px;align-items:start;padding:0;border:none;text-align:left;white-space:normal;background:none!important;overflow-wrap:anywhere}
+  main table:not(.grid-table):not(.diff)>tbody>tr>*::before{content:attr(data-label);font-size:12.5px;font-weight:500;color:var(--muted);padding-top:1px}
+  main table:not(.grid-table):not(.diff)>tbody>tr>th[scope=row]{display:block;font-size:14.5px;margin-bottom:2px}
+  main table:not(.grid-table):not(.diff)>tbody>tr>th[scope=row]::before{content:none}
+  main table:not(.grid-table):not(.diff)>tbody>tr>*:empty{display:none}
+  main table:not(.grid-table):not(.diff)>tbody>tr>[data-label=""]{display:block;margin-top:4px}
+  main table:not(.grid-table):not(.diff)>tbody>tr>[data-label=""]::before{content:none}
+  main table:not(.grid-table):not(.diff)>tbody>tr>td>.row{justify-content:flex-start}
+  main table:not(.grid-table):not(.diff)>tbody>tr>td select{width:100%;height:var(--ctl)}
+  .tablefoot{padding:10px 16px}
 }
 @media (max-width:560px){
   .row>.btn.pri:only-child{width:100%}

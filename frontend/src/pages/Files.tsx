@@ -2,7 +2,7 @@ import { ChangeEvent, DragEvent, useEffect, useRef, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { api, ApiError, day, FileRow, Folder, Project, query, size } from "../api";
 import { Status, TypeTag, useApp, useLoad } from "../ctx";
-import { Icon } from "../ui";
+import { FilterToggle, Icon } from "../ui";
 
 const TYPES = [["spreadsheet", "Spreadsheets"], ["presentation", "Presentations"], ["pdf", "PDF"], ["word", "Word"], ["audio", "Audio"]];
 const SIZES: Record<string, [number | "", number | ""]> = { "": ["", ""], small: ["", 1048576], medium: [1048576, 52428800], large: [52428800, ""] };
@@ -22,6 +22,7 @@ export default function Files() {
   const [page, setPage] = useState(1);
   const [busy, setBusy] = useState("");
   const [over, setOver] = useState(false);
+  const [showFilters, setShowFilters] = useState(false); // phones only: filters are folded away
   const [tags, setTags] = useState("");
   const input = useRef<HTMLInputElement>(null);
   const [params, setParams] = useSearchParams();
@@ -129,6 +130,8 @@ export default function Files() {
   const total = list.data?.total ?? 0;
   const pages = Math.max(1, Math.ceil(total / (list.data?.page_size ?? 25)));
 
+  const fold = "fold" + (showFilters ? " open" : "");
+
   return (
     <>
       <div className="row between">
@@ -187,7 +190,8 @@ export default function Files() {
       <div className="card pad stack">
         <div className="row">
           <input type="search" style={{ flex: "1 1 260px" }} aria-label="Search" placeholder="Search by name or by words inside the files" value={q} onChange={(e) => setQ(e.target.value)} />
-          <label className="field">Sort by
+          <FilterToggle open={showFilters} active={filtered} onToggle={() => setShowFilters(!showFilters)} />
+          <label className={fold + " field"}>Sort by
             <select value={f.sort} onChange={(e) => set({ sort: e.target.value })}>
               <option value="uploaded">Date uploaded</option>
               <option value="modified">Last modified</option>
@@ -197,18 +201,18 @@ export default function Files() {
               {f.q && <option value="relevance">Best match</option>}
             </select>
           </label>
-          <label className="field">Order
+          <label className={fold + " field"}>Order
             <select value={f.order} onChange={(e) => set({ order: e.target.value })} disabled={f.sort === "relevance"}>
               <option value="desc">{f.sort === "name" || f.sort === "type" ? "Z to A" : f.sort === "size" ? "Largest first" : "Newest first"}</option>
               <option value="asc">{f.sort === "name" || f.sort === "type" ? "A to Z" : f.sort === "size" ? "Smallest first" : "Oldest first"}</option>
             </select>
           </label>
         </div>
-        <div className="row" role="group" aria-label="File type">
+        <div className={fold + " row"} role="group" aria-label="File type">
           <button className={"chip" + (f.type === "" ? " on" : "")} onClick={() => set({ type: "" })}>All types</button>
           {TYPES.map(([v, label]) => <button key={v} className={"chip" + (f.type === v ? " on" : "")} onClick={() => set({ type: f.type === v ? "" : v })}>{label}</button>)}
         </div>
-        <div className="row">
+        <div className={fold + " row"}>
           <label className="field">Uploaded by
             <select value={f.uploader_id} onChange={(e) => set({ uploader_id: e.target.value })}>
               <option value="">Anyone</option>
