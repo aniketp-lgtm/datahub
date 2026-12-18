@@ -101,7 +101,13 @@ class FakeSheets:
         self.book = self.books.setdefault(sheet_id, {"Sheet1": []})
 
     def tabs(self):
-        return list(self.book)
+        return {name: n for n, name in enumerate(self.book)}
+
+    def is_empty(self, tab):
+        return not self.book[tab]
+
+    def delete_tab(self, tab_id):
+        del self.book[list(self.book)[tab_id]]
 
     def add_tabs(self, names):
         for n in names:
@@ -127,7 +133,8 @@ def test_registers(w, monkeypatch):
     assert w.admin.post(f"/api/admin/registers/{company['id']}/sync").json()["pending"] is False
     assert w.admin.post(f"/api/admin/registers/{project['id']}/sync").status_code == 200
     book, pbook = FakeSheets.books["1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789"], FakeSheets.books["2AbCdEfGhIjKlMnOpQrStUvWxYz0123456789"]
-    assert set(book) == {"Sheet1", "About", "Projects", "Access", "Files", "Audit log"}
+    assert set(book) == {"About", "Projects", "Access", "Files", "Audit log"}      # the empty starter tab is removed
+    assert "Sheet1" not in pbook
     assert [r[0] for r in book["Projects"][1:]] == ["Alpha", "Beta"]
     assert book["Projects"][1][4:8] == ["Pm", "Mgr", 3, 1]
     assert {r[2] for r in book["Files"][1:]} == {"=HYPERLINK(1).csv", "beta.docx"}
@@ -141,7 +148,9 @@ def test_registers(w, monkeypatch):
     w.upload(w.mgr2, name="second.docx", content=docx_bytes("x"), project=w.p2)
     state = w.admin.get("/api/admin/registers").json()
     assert state["company"]["pending"] is True and state["projects"][0]["pending"] is False
+    book["Sheet1"] = [["my own notes"]]                                            # a tab with content is never deleted
     reg.sync_pending()
+    assert book["Sheet1"] == [["my own notes"]]
     assert "second.docx" in {r[2] for r in book["Files"][1:]}
     assert w.admin.get("/api/admin/registers").json()["company"]["pending"] is False
     assert w.admin.delete(f"/api/admin/registers/{project['id']}").status_code == 200

@@ -18,6 +18,7 @@ from .models import (AuditLog, File, Folder, GroupManager, Project, ProjectAcces
 SCOPE = "https://www.googleapis.com/auth/spreadsheets"
 API = "https://sheets.googleapis.com/v4/spreadsheets"
 MAX_AUDIT, MAX_FILES = 5000, 20000
+STARTER_TAB = "Sheet1"
 LEVEL = {"view": "View", "upload": "Upload", "project_manager": "Project manager"}
 
 
@@ -48,8 +49,16 @@ class GoogleSheets:
             raise RegisterError(problem)
         return r.json()
 
-    def tabs(self) -> list[str]:
-        return [s["properties"]["title"] for s in self._call("GET", "", params={"fields": "sheets.properties.title"})["sheets"]]
+    def tabs(self) -> dict[str, int]:
+        """Tab name -> Google's id of the tab."""
+        found = self._call("GET", "", params={"fields": "sheets.properties(title,sheetId)"})["sheets"]
+        return {s["properties"]["title"]: s["properties"]["sheetId"] for s in found}
+
+    def is_empty(self, tab: str) -> bool:
+        return not self._call("GET", f"/values/'{tab}'").get("values")
+
+    def delete_tab(self, tab_id: int) -> None:
+        self._call("POST", ":batchUpdate", json={"requests": [{"deleteSheet": {"sheetId": tab_id}}]})
 
     def add_tabs(self, names: list[str]) -> None:
         self._call("POST", ":batchUpdate", json={"requests": [{"addSheet": {"properties": {"title": n}}} for n in names]})
@@ -138,6 +147,11 @@ def sync(db: Session, reg: Register) -> bool:
         if missing:
             client.add_tabs(missing)
         client.write(tabs)
+        # The blank tab a new spreadsheet starts with is removed, but only while it is still empty:
+        # a tab someone has put anything into is never deleted.
+        existing = client.tabs()
+        if STARTER_TAB in existing and client.is_empty(STARTER_TAB):
+            client.delete_tab(existing[STARTER_TAB])
         reg.dirty, reg.last_error, reg.last_synced_at = False, "", now()
         ok = True
     except RegisterError as exc:
