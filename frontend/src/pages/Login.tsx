@@ -1,5 +1,6 @@
 import { FormEvent, useState } from "react";
 import { api } from "../api";
+import { AuthLayout } from "../ui";
 
 export default function Login({ onDone }: { onDone: () => void }) {
   const [email, setEmail] = useState("");
@@ -20,18 +21,19 @@ export default function Login({ onDone }: { onDone: () => void }) {
     }
   };
   return (
-    <div className="center">
-      <form className="card pad login" onSubmit={submit}>
+    <AuthLayout>
+      <form className="login" onSubmit={submit}>
+        <div className="only-small"><img src="/logo.png" alt="" />DataHub</div>
         <div>
-          <h1>DataHub</h1>
-          <div className="sub">Log in to see your projects.</div>
+          <h1>Log in</h1>
+          <div className="sub">Use your work email to see your projects.</div>
         </div>
         {error && <div className="error" role="alert">{error}</div>}
         <label className="field">Email<input type="email" required autoComplete="username" value={email} onChange={(e) => setEmail(e.target.value)} /></label>
         <label className="field">Password<input type="password" required autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} /></label>
         <button className="btn pri" disabled={busy}>{busy ? "Logging in…" : "Log in"}</button>
-        <div className="small">Accounts are created by an administrator. Forgot your password? Ask an administrator for a new link.</div>
+        <div className="small">Forgot your password? Ask an administrator for a new link.</div>
       </form>
-    </div>
+    </AuthLayout>
   );
 }

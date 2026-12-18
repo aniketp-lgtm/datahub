@@ -76,13 +76,13 @@ export default function Projects() {
       <div className="grid">
         {(projects.data ?? []).map((p) => (
           <Link key={p.id} to={`/projects/${p.id}`} className="card pad pcard">
-            <div className="row between">
+            <div className="row between" style={{ flexWrap: "nowrap", alignItems: "flex-start" }}>
               <h2>{p.name}</h2>
               <span className={"pill" + (p.my_level >= 2 ? " dark" : p.my_role === "Upload" ? " good" : " grey")}>{p.my_role}</span>
             </div>
             <div className="small">{p.group.name}{p.archived ? " · Archived" : ""}</div>
-            {p.description && <div>{p.description}</div>}
-            <div className="small num">{p.file_count} {p.file_count === 1 ? "file" : "files"} · {size(p.total_bytes)} · {p.member_count} {p.member_count === 1 ? "member" : "members"}</div>
+            {p.description && <div className="desc">{p.description}</div>}
+            <div className="meta num">{p.file_count} {p.file_count === 1 ? "file" : "files"} · {size(p.total_bytes)} · {p.member_count} {p.member_count === 1 ? "member" : "members"}</div>
           </Link>
         ))}
       </div>

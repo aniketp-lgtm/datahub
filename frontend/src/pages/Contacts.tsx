@@ -120,7 +120,7 @@ export default function Contacts() {
               </tbody>
             </table>
           )}
-          <div className="row between pad">
+          <div className="tablefoot">
             <span className="small num">{d.total} {d.total === 1 ? "contact" : "contacts"}</span>
             {pages > 1 && (
               <div className="row">

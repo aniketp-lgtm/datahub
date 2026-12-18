@@ -1,0 +1,84 @@
+// Shared interface pieces: icons, the dialog, and the frame of the sign-in pages.
+import { FormEvent, ReactNode, useEffect, useRef, useState } from "react";
+
+const PATHS: Record<string, ReactNode> = {
+  projects: <><path d="M3 6.5A1.5 1.5 0 0 1 4.5 5h3.6l1.8 2h5.6A1.5 1.5 0 0 1 17 8.5v6a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 3 14.5z" /></>,
+  files: <><path d="M11.5 3h-5A1.5 1.5 0 0 0 5 4.5v11A1.5 1.5 0 0 0 6.5 17h7a1.5 1.5 0 0 0 1.5-1.5v-9z" /><path d="M11.5 3v3.5H15M8 10.5h4M8 13.5h4" /></>,
+  contacts: <><circle cx="8" cy="7.5" r="2.5" /><path d="M3 16c.4-2.6 2.3-4 5-4s4.6 1.4 5 4M13 5.2a2.5 2.5 0 0 1 0 4.6M14.5 12.3c1.4.5 2.3 1.8 2.5 3.7" /></>,
+  bell: <><path d="M5.5 8.5a4.5 4.5 0 0 1 9 0c0 3.5 1.5 4.5 1.5 4.5H4s1.5-1 1.5-4.5zM8.5 15.5a1.6 1.6 0 0 0 3 0" /></>,
+  duplicates: <><rect x="7" y="7" width="9.5" height="9.5" rx="1.5" /><path d="M13 7V5a1.5 1.5 0 0 0-1.5-1.5H5A1.5 1.5 0 0 0 3.5 5v6.5A1.5 1.5 0 0 0 5 13h2" /></>,
+  trash: <><path d="M4 6h12M8 6V4.5h4V6M5.5 6l.7 9.1a1.5 1.5 0 0 0 1.5 1.4h4.6a1.5 1.5 0 0 0 1.5-1.4L14.5 6M8.5 9v4.5M11.5 9v4.5" /></>,
+  access: <><circle cx="7" cy="12.5" r="3.2" /><path d="M9.3 10.2 16 3.5M13 6.5l2 2M15 4.5l1.5 1.5" /></>,
+  audit: <><path d="M6.5 5.5H16M6.5 10H16M6.5 14.5H16" /><circle cx="3.8" cy="5.5" r=".6" /><circle cx="3.8" cy="10" r=".6" /><circle cx="3.8" cy="14.5" r=".6" /></>,
+  users: <><circle cx="10" cy="7" r="3" /><path d="M4 16.5c.5-3 2.8-4.7 6-4.7s5.5 1.7 6 4.7" /></>,
+  sheet: <><rect x="3.5" y="4" width="13" height="12" rx="1.5" /><path d="M3.5 8h13M3.5 12h13M8.5 8v8" /></>,
+  menu: <><path d="M3.5 6h13M3.5 10h13M3.5 14h13" /></>,
+  chevron: <><path d="m6 12 4-4 4 4" /></>,
+  logout: <><path d="M8 4H5.5A1.5 1.5 0 0 0 4 5.5v9A1.5 1.5 0 0 0 5.5 16H8M12.5 13l3-3-3-3M15.5 10H8" /></>,
+};
+
+export function Icon({ name, size = 18 }: { name: keyof typeof PATHS | string; size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      {PATHS[name]}
+    </svg>
+  );
+}
+
+export type DialogRequest =
+  | { kind: "confirm"; title: string; message: string; action: string; danger: boolean; done: (ok: boolean) => void }
+  | { kind: "ask"; title: string; label: string; initial: string; action: string; done: (value: string | null) => void };
+
+/** A modal for a yes/no question or one line of text. Escape and Cancel both answer "no". */
+export function Dialog({ req }: { req: DialogRequest }) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const [value, setValue] = useState(req.kind === "ask" ? req.initial : "");
+  const answered = useRef(false);
+  useEffect(() => {
+    const el = ref.current!;
+    if (!el.open) el.showModal();
+    if (req.kind === "ask") el.querySelector("input")?.select();
+  }, [req]);
+  const finish = (ok: boolean) => {
+    if (answered.current) return;
+    answered.current = true;
+    if (req.kind === "confirm") req.done(ok);
+    else req.done(ok ? value : null);
+  };
+  const submit = (e: FormEvent) => { e.preventDefault(); finish(true); };
+  return (
+    <dialog ref={ref} className="dlg" aria-labelledby="dlg-title" onClose={() => finish(false)} onClick={(e) => e.target === ref.current && finish(false)}>
+      <form onSubmit={submit}>
+        <h2 id="dlg-title">{req.title}</h2>
+        {req.kind === "confirm"
+          ? req.message && <div className="body">{req.message}</div>
+          : <label className="field">{req.label}<input type="text" autoFocus maxLength={200} value={value} onChange={(e) => setValue(e.target.value)} /></label>}
+        <div className="actions">
+          <button type="button" className="btn" onClick={() => finish(false)}>Cancel</button>
+          <button className={"btn " + (req.kind === "confirm" && req.danger ? "danger solid" : "pri")} autoFocus={req.kind === "confirm"} disabled={req.kind === "ask" && !value.trim()}>{req.action}</button>
+        </div>
+      </form>
+    </dialog>
+  );
+}
+
+/** Frame shared by the log-in and set-password pages. */
+export function AuthLayout({ children }: { children: ReactNode }) {
+  return (
+    <div className="auth">
+      <div className="auth-brand">
+        <div className="mark"><img src="/logo.png" alt="" />DataHub</div>
+        <div>
+          <h2>Project files, kept in order.</h2>
+          <ul>
+            <li>Each person sees only the projects they have been given access to.</li>
+            <li>Search inside spreadsheets, documents, slides and PDFs.</li>
+            <li>Every upload, download and change of access is recorded.</li>
+          </ul>
+        </div>
+        <div className="foot">Accounts are created by an administrator.</div>
+      </div>
+      <div className="auth-form">{children}</div>
+    </div>
+  );
+}

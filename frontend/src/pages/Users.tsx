@@ -7,7 +7,7 @@ type G = { id: string; name: string; managers: { id: string; name: string }[]; p
 const blank = { email: "", name: "", department: "", system_role: "user", group_ids: [] as string[] };
 
 export default function Users() {
-  const { me, toast, config } = useApp();
+  const { me, toast, config, confirm } = useApp();
   const [sample, setSample] = useState<{ password: string; files: number; people: { name: string; email: string; role: string }[] } | null>(null);
   const [loading, setLoading] = useState(false);
   const users = useLoad<U[]>(() => api("/admin/users"), []);
@@ -38,7 +38,7 @@ export default function Users() {
 
   const hasSample = (users.data ?? []).some((u) => u.email === "maya.sample@example.com");
   const loadSample = async (reset = false) => {
-    if (reset && !window.confirm("Reset the sample data?\n\nThe three sample projects are removed with everything in them, including files you added to them, and loaded again fresh. The six sample people get a new password. Your other projects are not touched.")) return;
+    if (reset && !(await confirm("The three sample projects are removed with everything in them, including files you added to them, and loaded again fresh. The six sample people get a new password. Your other projects are not touched.", { title: "Reset the sample data?", action: "Reset sample data", danger: true }))) return;
     setLoading(true);
     try { setSample(await api("/admin/sample-data" + (reset ? "?reset=true" : ""), { method: "POST" })); users.reload(); groups.reload(); }
     catch (err: any) { toast(err.message); }

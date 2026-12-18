@@ -10,7 +10,7 @@ type Detail = FileRow & { versions: { version_no: number; size_bytes: number; up
 
 export default function FileDetail() {
   const { fileId } = useParams();
-  const { toast } = useApp();
+  const { toast, confirm } = useApp();
   const navigate = useNavigate();
   const file = useLoad<Detail>(() => api(`/files/${fileId}`), [fileId]);
   const [editing, setEditing] = useState(false);
@@ -51,7 +51,7 @@ export default function FileDetail() {
 
   return (
     <>
-      <div className="small"><Link to={`/projects/${d.project.id}`}>{d.project.name}</Link> / File</div>
+      <nav className="crumb" aria-label="Breadcrumb"><Link to="/">Projects</Link> / <Link to={`/projects/${d.project.id}`}>{d.project.name}</Link> / File</nav>
       <div className="row between">
         <div className="row" style={{ minWidth: 0 }}>
           <TypeTag type={d.file_type} />
@@ -64,7 +64,7 @@ export default function FileDetail() {
           {!trashed && <button className="btn pri" disabled={d.status !== "ready"} onClick={() => download()}>Download</button>}
           {!trashed && d.can_edit && <button className="btn" onClick={() => { setName(d.name); setTags(d.tags.join(", ")); setEditing(!editing); }}>Rename or tag</button>}
           {!trashed && d.can_edit && <><input ref={input} type="file" hidden onChange={(e) => e.target.files?.[0] && newVersion(e.target.files[0])} /><button className="btn" onClick={() => input.current?.click()}>Upload new version</button></>}
-          {!trashed && d.can_edit && <button className="btn danger" onClick={() => window.confirm(`Move “${d.name}” to the trash?`) && act(() => api(`/files/${d.id}`, { method: "DELETE" }), "Moved to trash", () => navigate(`/projects/${d.project.id}`))}>Move to trash</button>}
+          {!trashed && d.can_edit && <button className="btn danger" onClick={async () => (await confirm("It can be restored from the trash for 30 days.", { title: `Move “${d.name}” to the trash?`, action: "Move to trash", danger: true })) && act(() => api(`/files/${d.id}`, { method: "DELETE" }), "Moved to trash", () => navigate(`/projects/${d.project.id}`))}>Move to trash</button>}
           {trashed && d.can_edit && <button className="btn pri" onClick={() => act(() => api(`/files/${d.id}/restore`, { method: "POST" }), "Restored")}>Restore</button>}
         </div>
       </div>

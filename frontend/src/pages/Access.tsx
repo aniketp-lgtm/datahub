@@ -9,7 +9,7 @@ type AccessData = { my_level: number; grantable_levels: string[]; managers: { id
 type Req = { id: string; project: { id: string; name: string }; level: string; created_at: string; user: { name: string; email: string; department: string } };
 
 export default function Access() {
-  const { toast } = useApp();
+  const { toast, confirm } = useApp();
   const [params, setParams] = useSearchParams();
   const projects = useLoad<Project[]>(() => api("/projects"), []);
   const manageable = (projects.data ?? []).filter((p) => p.my_level >= 2);
@@ -98,7 +98,7 @@ export default function Access() {
                         ) : <span className={"pill" + (m.level === "project_manager" ? " dark" : "")}>{LEVEL[m.level]}</span>}
                       </td>
                       <td>{m.granted_by}</td><td className="num">{day(m.granted_at)}</td>
-                      <td>{m.editable ? <button className="btn sm danger" onClick={() => window.confirm(`Remove ${m.user.name}'s access to this project?`) && act(() => api(`/projects/${projectId}/access/${m.user.id}`, { method: "DELETE" }), `${m.user.name}'s access removed`)}>Remove</button> : <span className="lock">Locked</span>}</td>
+                      <td>{m.editable ? <button className="btn sm danger" onClick={async () => (await confirm("They will no longer see the project or anything in it.", { title: `Remove ${m.user.name}'s access?`, action: "Remove access", danger: true })) && act(() => api(`/projects/${projectId}/access/${m.user.id}`, { method: "DELETE" }), `${m.user.name}'s access removed`)}>Remove</button> : <span className="lock">Locked</span>}</td>
                     </tr>
                   ))}
                 </tbody>

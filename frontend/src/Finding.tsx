@@ -25,13 +25,13 @@ function FileLine({ label, f }: { label: string; f: NonNullable<Finding["other"]
 
 /** One possible duplicate, with the choices a person can make. Nothing is removed without a click. */
 export default function FindingCard({ d, onDone, showProject }: { d: Finding; onDone: () => void; showProject?: boolean }) {
-  const { toast } = useApp();
+  const { toast, confirm } = useApp();
   const act = async (fn: () => Promise<any>, ok: string) => {
     try { await fn(); toast(ok); } catch (err: any) { toast(err.message); }
     onDone();
   };
-  const trash = (f: NonNullable<Finding["other"]>) =>
-    window.confirm(`Move “${f.name}” to the trash? It can be restored for 30 days.`) && act(() => api(`/files/${f.id}`, { method: "DELETE" }), `${f.name} moved to trash`);
+  const trash = async (f: NonNullable<Finding["other"]>) =>
+    (await confirm("It can be restored from the trash for 30 days.", { title: `Move “${f.name}” to the trash?`, action: "Move to trash", danger: true })) && act(() => api(`/files/${f.id}`, { method: "DELETE" }), `${f.name} moved to trash`);
   return (
     <div className="finding">
       <div className="row between">

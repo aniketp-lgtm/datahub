@@ -1,7 +1,11 @@
 import { createContext, useCallback, useContext, useEffect, useState } from "react";
 import { Me } from "./api";
 
-export type Ctx = { me: Me; config: { test_mode: boolean; max_upload_mb: number; temporary_storage: boolean }; toast: (m: string) => void; refreshMe: () => void };
+export type Ctx = { me: Me; config: { test_mode: boolean; max_upload_mb: number; temporary_storage: boolean }; toast: (m: string) => void; refreshMe: () => void;
+  /** Asks the person to confirm. Resolves true only when they press the action button. */
+  confirm: (message: string, opts?: { title?: string; action?: string; danger?: boolean }) => Promise<boolean>;
+  /** Asks for one line of text. Resolves null when cancelled. */
+  ask: (title: string, initial?: string, opts?: { label?: string; action?: string }) => Promise<string | null> };
 export const AppCtx = createContext<Ctx>(null as any);
 export const useApp = () => useContext(AppCtx);
 
@@ -26,7 +30,7 @@ export function useLoad<T>(fn: () => Promise<T>, deps: any[]): { data: T | null;
 
 export function Status({ error, loading }: { error: string; loading: boolean }) {
   if (error) return <div className="error" role="alert">{error}</div>;
-  if (loading) return <div className="empty">Loading…</div>;
+  if (loading) return <div className="card skel" role="status" aria-label="Loading"><i /><i /><i /><i /><i /></div>;
   return null;
 }
 

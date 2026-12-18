@@ -6,7 +6,7 @@ type R = { id: string; project: { id: string; name: string } | null; sheet_url: 
 type Data = { google_ready: boolean; service_account_email: string | null; company: R | null; projects: R[]; all_projects: { id: string; name: string }[] };
 
 export default function Registers() {
-  const { toast } = useApp();
+  const { toast, confirm } = useApp();
   const d = useLoad<Data>(() => api("/admin/registers"), []);
   const [company, setCompany] = useState("");
   const [add, setAdd] = useState({ project_id: "", sheet_url: "" });
@@ -25,7 +25,7 @@ export default function Registers() {
       <td className="num">{r.last_synced_at ? when(r.last_synced_at) : "Never"}</td>
       <td><div className="row" style={{ flexWrap: "nowrap" }}>
         <button className="btn sm" disabled={busy} onClick={() => act(() => api(`/admin/registers/${r.id}/sync`, { method: "POST" }), "Register written to the sheet")}>Write now</button>
-        <button className="btn sm danger" disabled={busy} onClick={() => window.confirm("Stop writing to this sheet? The sheet itself is left as it is.") && act(() => api(`/admin/registers/${r.id}`, { method: "DELETE" }), "Disconnected")}>Disconnect</button>
+        <button className="btn sm danger" disabled={busy} onClick={async () => (await confirm("The sheet itself is left as it is.", { title: "Stop writing to this sheet?", action: "Disconnect", danger: true })) && act(() => api(`/admin/registers/${r.id}`, { method: "DELETE" }), "Disconnected")}>Disconnect</button>
       </div></td>
     </tr>
   );

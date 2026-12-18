@@ -2,6 +2,7 @@ import { ChangeEvent, DragEvent, useEffect, useRef, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { api, ApiError, day, FileRow, Folder, Project, query, size } from "../api";
 import { Status, TypeTag, useApp, useLoad } from "../ctx";
+import { Icon } from "../ui";
 
 const TYPES = [["spreadsheet", "Spreadsheets"], ["presentation", "Presentations"], ["pdf", "PDF"], ["word", "Word"], ["audio", "Audio"]];
 const SIZES: Record<string, [number | "", number | ""]> = { "": ["", ""], small: ["", 1048576], medium: [1048576, 52428800], large: [52428800, ""] };
@@ -15,7 +16,7 @@ function Snippet({ text }: { text: string }) {
 
 export default function Files() {
   const { projectId } = useParams();
-  const { toast, config } = useApp();
+  const { toast, config, confirm, ask } = useApp();
   const [f, setF] = useState(blank);
   const [q, setQ] = useState(""); // typed text, applied after a short pause
   const [page, setPage] = useState(1);
@@ -104,16 +105,16 @@ export default function Files() {
   const folderAct = async (fn: () => Promise<any>, ok: string, after?: () => void) => {
     try { await fn(); toast(ok); after?.(); folders.reload(); } catch (err: any) { toast(err.message); }
   };
-  const newFolder = () => {
-    const name = window.prompt("Name of the new folder");
+  const newFolder = async () => {
+    const name = await ask("New folder", "", { label: "Folder name", action: "Create folder" });
     if (name?.trim()) folderAct(() => api(`/projects/${projectId}/folders`, { method: "POST", json: { name, parent_id: current?.id ?? null } }), "Folder created");
   };
-  const renameFolder = () => {
-    const name = window.prompt("New name for this folder", current!.name);
+  const renameFolder = async () => {
+    const name = await ask("Rename folder", current!.name, { label: "Folder name", action: "Rename" });
     if (name?.trim() && name !== current!.name) folderAct(() => api(`/folders/${current!.id}`, { method: "PATCH", json: { name } }), "Folder renamed");
   };
-  const deleteFolder = () => {
-    if (window.confirm(`Delete the folder “${current!.name}”? Only an empty folder can be deleted.`)) folderAct(() => api(`/folders/${current!.id}`, { method: "DELETE" }), "Folder deleted", () => go(current!.parent_id));
+  const deleteFolder = async () => {
+    if (await confirm("Only an empty folder can be deleted.", { title: `Delete the folder “${current!.name}”?`, action: "Delete folder", danger: true })) folderAct(() => api(`/folders/${current!.id}`, { method: "DELETE" }), "Folder deleted", () => go(current!.parent_id));
   };
   const onDrop = (e: DragEvent) => { e.preventDefault(); setOver(false); if (e.dataTransfer.files.length) upload(e.dataTransfer.files); };
   const download = async (file: FileRow) => {
@@ -178,7 +179,7 @@ export default function Files() {
       )}
       {p && !f.q && children.length > 0 && (
         <div className="row">
-          {children.map((x) => <button key={x.id} className="btn folder" onClick={() => go(x.id)}><span className="tag t-folder" aria-hidden="true">DIR</span>{x.name}<span className="small num">{x.file_count}</span></button>)}
+          {children.map((x) => <button key={x.id} className="btn folder" onClick={() => go(x.id)}><Icon name="projects" />{x.name}<span className="small num">{x.file_count}</span></button>)}
         </div>
       )}
       {p && f.q && all.length > 0 && <div className="small">Searching the whole project, including all folders.</div>}

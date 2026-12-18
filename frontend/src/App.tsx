@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useState } from "react";
-import { NavLink, Navigate, Route, Routes, useLocation } from "react-router-dom";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Link, NavLink, Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { api, Me } from "./api";
-import { AppCtx } from "./ctx";
+import { AppCtx, Ctx } from "./ctx";
+import { Dialog, DialogRequest, Icon } from "./ui";
 import Login from "./pages/Login";
 import Verify from "./pages/Verify";
 import Projects from "./pages/Projects";
@@ -26,6 +27,10 @@ export default function App() {
   const [pending, setPending] = useState(0);
   const [dupes, setDupes] = useState(0);
   const [unread, setUnread] = useState(0);
+  const [dialog, setDialog] = useState<DialogRequest | null>(null);
+  const [navOpen, setNavOpen] = useState(false);       // the side menu on small screens
+  const [menuOpen, setMenuOpen] = useState(false);     // the account menu
+  const account = useRef<HTMLDivElement>(null);
   const location = useLocation();
 
   const refreshMe = useCallback(() => {
@@ -66,38 +71,80 @@ export default function App() {
     window.setTimeout(() => setToastMsg((cur) => (cur === m ? "" : cur)), 4000);
   }, []);
 
+  const confirm = useCallback<Ctx["confirm"]>((message, opts) => new Promise((resolve) => {
+    setDialog({ kind: "confirm", message, title: opts?.title ?? "Are you sure?", action: opts?.action ?? "Confirm", danger: !!opts?.danger,
+      done: (ok) => { setDialog(null); resolve(ok); } });
+  }), []);
+  const ask = useCallback<Ctx["ask"]>((title, initial, opts) => new Promise((resolve) => {
+    setDialog({ kind: "ask", title, label: opts?.label ?? "Name", initial: initial ?? "", action: opts?.action ?? "Save",
+      done: (value) => { setDialog(null); resolve(value); } });
+  }), []);
+
+  // Moving to another page closes the menus; so does Escape or a click elsewhere.
+  useEffect(() => { setNavOpen(false); setMenuOpen(false); }, [location.pathname]);
+  useEffect(() => {
+    if (!navOpen && !menuOpen) return;
+    const key = (e: KeyboardEvent) => { if (e.key === "Escape") { setNavOpen(false); setMenuOpen(false); } };
+    const click = (e: MouseEvent) => { if (menuOpen && !account.current?.contains(e.target as Node)) setMenuOpen(false); };
+    window.addEventListener("keydown", key);
+    window.addEventListener("mousedown", click);
+    return () => { window.removeEventListener("keydown", key); window.removeEventListener("mousedown", click); };
+  }, [navOpen, menuOpen]);
+
   if (location.pathname === "/verify") return <Verify />;
-  if (me === undefined) return <div className="center">Loading…</div>;
+  if (me === undefined) return <div className="center" role="status">Loading…</div>;
   if (me === null) return <Login onDone={refreshMe} />;
 
   const logout = () => api("/auth/logout", { method: "POST" }).finally(() => setMe(null));
   const nav = ({ isActive }: { isActive: boolean }) => "nav" + (isActive ? " on" : "");
 
+  const roleLabel = me.system_role === "user" && me.is_project_manager ? "Project manager" : ROLE[me.system_role];
+  const initials = me.name.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]!.toUpperCase()).join("") || "?";
+  const item = (to: string, icon: string, label: string, n = 0, alert = false) => (
+    <NavLink to={to} end={to === "/"} className={nav}><Icon name={icon} />{label}{n > 0 && <span className={"count" + (alert ? " alert" : "")}>{n}</span>}</NavLink>
+  );
+
   return (
-    <AppCtx.Provider value={{ me, config, toast, refreshMe }}>
+    <AppCtx.Provider value={{ me, config, toast, refreshMe, confirm, ask }}>
       <div className="app">
-        <nav className="side" aria-label="Main">
-          <div className="brand">DataHub</div>
-          {config.test_mode && <div className="sample">Test setup · sample data only</div>}
-          <NavLink to="/" end className={nav}>Projects</NavLink>
-          <NavLink to="/files" className={nav}>All files</NavLink>
-          <NavLink to="/contacts" className={nav}>Common contacts</NavLink>
-          <NavLink to="/notifications" className={nav}>Notifications{unread > 0 && <span className="count">{unread}</span>}</NavLink>
-          {(canManage || dupes > 0) && <NavLink to="/duplicates" className={nav}>Duplicates{dupes > 0 && <span className="count">{dupes}</span>}</NavLink>}
-          <NavLink to="/trash" className={nav}>Trash</NavLink>
+        <header className="topbar">
+          <button className="iconbtn" aria-label="Open the menu" aria-expanded={navOpen} onClick={() => setNavOpen(true)}><Icon name="menu" size={20} /></button>
+          <Link to="/" className="brand"><img src="/logo.png" alt="" />DataHub</Link>
+          <span className="spacer" />
+          <Link to="/notifications" className="iconbtn" aria-label={unread > 0 ? `Notifications, ${unread} unread` : "Notifications"}><Icon name="bell" size={20} />{unread > 0 && <span className="badge" />}</Link>
+        </header>
+        {navOpen && <button className="scrim" aria-label="Close the menu" onClick={() => setNavOpen(false)} />}
+        <nav className={"side" + (navOpen ? " open" : "")} aria-label="Main">
+          <Link to="/" className="brand"><img src="/logo.png" alt="" />DataHub</Link>
+          {config.test_mode && <div className="envtag">Test setup · sample data only</div>}
+          {item("/", "projects", "Projects")}
+          {item("/files", "files", "All files")}
+          {item("/contacts", "contacts", "Common contacts")}
+          {item("/notifications", "bell", "Notifications", unread, true)}
+          {(canManage || dupes > 0) && item("/duplicates", "duplicates", "Duplicates", dupes)}
+          {item("/trash", "trash", "Trash")}
           {canManage && <div className="sec">MANAGE</div>}
-          {canManage && <NavLink to="/access" className={nav}>Access{pending > 0 && <span className="count">{pending}</span>}</NavLink>}
-          {canManage && <NavLink to="/audit" className={nav}>Audit log</NavLink>}
+          {canManage && item("/access", "access", "Access", pending)}
+          {canManage && item("/audit", "audit", "Audit log")}
           {me.system_role === "admin" && <div className="sec">ADMIN</div>}
-          {me.system_role === "admin" && <NavLink to="/users" className={nav}>Users and groups</NavLink>}
-          {me.system_role === "admin" && <NavLink to="/registers" className={nav}>Sheets registers</NavLink>}
-          <div className="who">
-            <div className="name">{me.name}</div>
-            <div className="role">{me.system_role === "user" && me.is_project_manager ? "Project manager" : ROLE[me.system_role]}</div>
-            <button onClick={logout}>Log out</button>
+          {me.system_role === "admin" && item("/users", "users", "Users and groups")}
+          {me.system_role === "admin" && item("/registers", "sheet", "Sheets registers")}
+          <div className="account" ref={account}>
+            {menuOpen && (
+              <div className="menu">
+                <div className="who"><div>{me.name}</div><div>{me.email}</div></div>
+                <button onClick={logout}><Icon name="logout" size={16} />Log out</button>
+              </div>
+            )}
+            <button className="account-btn" aria-haspopup="true" aria-expanded={menuOpen} onClick={() => setMenuOpen(!menuOpen)}>
+              <span className="avatar" aria-hidden="true">{initials}</span>
+              <span style={{ minWidth: 0 }}><span className="name" style={{ display: "block" }}>{me.name}</span><span className="role" style={{ display: "block" }}>{roleLabel}</span></span>
+              <Icon name="chevron" size={16} />
+            </button>
           </div>
         </nav>
         <main>
+          <div className="page">
           {config.temporary_storage && (
             <div className="banner">Files are in temporary storage on this test setup and are cleared whenever the service restarts. Upload sample files only.</div>
           )}
@@ -117,9 +164,11 @@ export default function App() {
             <Route path="/users" element={me.system_role === "admin" ? <Users /> : <Navigate to="/" />} />
             <Route path="*" element={<Navigate to="/" />} />
           </Routes>
+          </div>
         </main>
       </div>
       {toastMsg && <div className="toast" role="status">{toastMsg}</div>}
+      {dialog && <Dialog key={dialog.title + ("message" in dialog ? dialog.message : "")} req={dialog} />}
     </AppCtx.Provider>
   );
 }

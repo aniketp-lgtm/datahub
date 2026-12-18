@@ -28,7 +28,7 @@ function Variables({ list }: { list: Variable[] }) {
 
 export default function Model() {
   const { projectId } = useParams();
-  const { toast } = useApp();
+  const { toast, confirm } = useApp();
   const m = useLoad<Data>(() => api(`/projects/${projectId}/model`), [projectId]);
   const [url, setUrl] = useState("");
   const [busy, setBusy] = useState(false);
@@ -140,7 +140,7 @@ export default function Model() {
             <tbody>{d.versions.map((v) => (
               <tr key={v.version_no}><th scope="row">v{v.version_no}{v.version_no === d.current?.version_no && <> <span className="pill good">Current</span></>}</th>
                 <td className="num">{when(v.created_at)}</td><td>{v.by}</td><td>{v.source}</td><td>{v.note}</td>
-                <td>{v.version_no !== d.current?.version_no && <button className="btn sm" disabled={busy} onClick={() => window.confirm(`Publish the content of version ${v.version_no} again as a new version?`) && act(() => api(`${base}/versions/${v.version_no}/restore`, { method: "POST" }), `Version ${v.version_no} restored`)}>Restore</button>}</td></tr>
+                <td>{v.version_no !== d.current?.version_no && <button className="btn sm" disabled={busy} onClick={async () => (await confirm("Its content is published again as a new version. Nothing in the history is changed.", { title: `Restore version ${v.version_no}?`, action: "Restore" })) && act(() => api(`${base}/versions/${v.version_no}/restore`, { method: "POST" }), `Version ${v.version_no} restored`)}>Restore</button>}</td></tr>
             ))}</tbody>
           </table>
         </div>

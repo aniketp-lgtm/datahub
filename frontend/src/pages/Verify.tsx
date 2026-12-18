@@ -1,5 +1,6 @@
 import { FormEvent, useState } from "react";
 import { api } from "../api";
+import { AuthLayout } from "../ui";
 
 export default function Verify() {
   const token = new URLSearchParams(window.location.search).get("token") ?? "";
@@ -18,15 +19,15 @@ export default function Verify() {
     }
   };
   return (
-    <div className="center">
+    <AuthLayout>
       {done ? (
-        <div className="card pad login">
+        <div className="login">
           <h1>Email confirmed</h1>
           <div>Your password is set. You can log in now.</div>
           <a className="btn pri" href="/">Go to log in</a>
         </div>
       ) : (
-        <form className="card pad login" onSubmit={submit}>
+        <form className="login" onSubmit={submit}>
           <div>
             <h1>Set your password</h1>
             <div className="sub">This confirms your email address and activates your DataHub account.</div>
@@ -37,6 +38,6 @@ export default function Verify() {
           <button className="btn pri">Confirm and set password</button>
         </form>
       )}
-    </div>
+    </AuthLayout>
   );
 }
