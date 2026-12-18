@@ -74,6 +74,17 @@ BUDGET = [["item", "stage", "estimate_eur", "owner"], ["Survey", 1, 180000, "Far
 SURVEY_RESULTS = [["respondent", "store", "visits_per_month", "member", "satisfaction"]] + [
     [f"R{n:03d}", ["Central", "Riverside", "Airport"][n % 3], 1 + n % 7, "yes" if n % 4 else "no", 3 + n % 3]
     for n in range(1, 41)]
+# Contact lists with other column names. Ben and Gita also appear in the harbour project.
+STORE_CONTACTS = [["Full name", "Job title", "Organisation", "Phone", "E-mail", "City"],
+                  ["Hana Kim", "Store manager", "Central Store", "+44 20 5550 0101", "hana@centralstore.example", "London"],
+                  ["Ivo Petrov", "Loyalty lead", "Riverside Store", "+44 20 5550 0102", "ivo@riverside.example", "London"],
+                  ["Jo Mbeki", "Data analyst", "Airport Store", "+44 20 5550 0103", "", "Manchester"],
+                  ["Ben Castro", "Account manager", "Atlantic Cranes", "+351 21 555 0144", "ben@atlanticcranes.example", "Lisbon"]]
+SUPPLIER_CONTACTS = [["First name", "Last name", "Company", "Role", "Country", "Email", "Mobile"],
+                     ["Klara", "Voss", "Voltaic Works", "Sales director", "Germany", "klara@voltaic.example", "+49 30 5550 0111"],
+                     ["Lars", "Holm", "Nordcell", "Key accounts", "Sweden", "lars@nordcell.example", ""],
+                     ["Meera", "Shah", "Sodara", "Founder", "India", "meera@sodara.example", "+91 22 5550 0133"],
+                     ["Gita", "Rao", "Shore Power Systems", "Engineer", "Portugal", "gita@shorepower.example", ""]]
 SUPPLIERS = [["supplier", "country", "chemistry", "capacity_gwh"], ["Voltaic Works", "Germany", "LFP", 12],
              ["Nordcell", "Sweden", "NMC", 16], ["Sodara", "India", "Sodium ion", 2],
              ["Helios Storage", "Spain", "LFP", 6]]
@@ -289,7 +300,9 @@ def load(db: Session, admin: User, reset: bool = False) -> dict:
         (retail, None, "tom", "pricing-deck.pptx", pptx(
             ("Reward structures to test", "Points, cashback and tiered discounts."),
             ("Timeline", "Ten weeks from kickoff to final report.")), ()),
+        (retail, fieldwork, "tom", "store-contacts.xlsx", xlsx(STORE_CONTACTS), ("contacts",)),
         (battery, None, "leo", "supplier-list.csv", csv_bytes(SUPPLIERS), ("suppliers",)),
+        (battery, None, "leo", "supplier-contacts.csv", csv_bytes(SUPPLIER_CONTACTS), ("contacts", "suppliers")),
         (battery, None, "leo", "market-notes.docx", docx(NOTES), ("notes",)),
         (battery, None, "ravi", "old-price-list.csv", csv_bytes([["chemistry", "eur_per_kwh"], ["LFP", 95], ["NMC", 118]]), ()),
     ]

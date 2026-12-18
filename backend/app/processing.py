@@ -6,7 +6,7 @@ safe to run twice, so it can move to a separate worker queue unchanged.
 import logging
 import uuid
 
-from . import audit, clientmodel, dedupe, notify
+from . import audit, clientmodel, contacts, dedupe, notify
 from .config import get_settings
 from .db import SessionLocal
 from .extract import extract_text
@@ -71,3 +71,12 @@ def process_file(file_id: uuid.UUID) -> None:
         except Exception:
             db.rollback()
             log.exception("model mapping failed for %s", f.id)
+        # 6. Common contacts: a sheet with a name and an email or phone column is read as a contact list.
+        try:
+            n = contacts.extract(db, f, None if f.extraction_failed else data)
+            if n:
+                audit.log(db, None, "Contacts read", project_id=f.project_id, file_id=f.id, detail=f"{f.name}: {n}")
+            db.commit()
+        except Exception:
+            db.rollback()
+            log.exception("reading contacts failed for %s", f.id)

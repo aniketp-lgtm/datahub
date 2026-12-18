@@ -185,6 +185,23 @@ class FileRow(Base):
     __table_args__ = (Index("ix_file_rows_row", "header_hash", "row_hash"),)
 
 
+class Contact(Base):
+    """A person read from a spreadsheet. Belongs to the file: removed with it, replaced by a new version."""
+    __tablename__ = "contacts"
+    id: Mapped[uuid.UUID] = pk()
+    project_id: Mapped[uuid.UUID] = fk("projects.id", ondelete="CASCADE", index=True)
+    file_id: Mapped[uuid.UUID] = fk("files.id", ondelete="CASCADE", index=True)
+    sheet: Mapped[str] = mapped_column(String(200))
+    row_no: Mapped[int] = mapped_column(Integer)
+    key: Mapped[str] = mapped_column(String(400), index=True)  # the same person in two files has the same key
+    name: Mapped[str] = mapped_column(String(300))
+    email: Mapped[str] = mapped_column(String(300), default="")
+    phone: Mapped[str] = mapped_column(String(100), default="")
+    company: Mapped[str] = mapped_column(String(300), default="")
+    title: Mapped[str] = mapped_column(String(300), default="")
+    location: Mapped[str] = mapped_column(String(300), default="")
+
+
 FINDING_KINDS = ("similar_content", "repeated_rows", "row_overlap", "row_conflict")
 
 

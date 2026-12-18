@@ -15,6 +15,7 @@ import Duplicates from "./pages/Duplicates";
 import Model from "./pages/Model";
 import Notifications from "./pages/Notifications";
 import Registers from "./pages/Registers";
+import Contacts from "./pages/Contacts";
 
 const ROLE = { admin: "Administrator", manager: "Manager", user: "Employee" };
 
@@ -80,6 +81,7 @@ export default function App() {
           {config.test_mode && <div className="sample">Test setup · sample data only</div>}
           <NavLink to="/" end className={nav}>Projects</NavLink>
           <NavLink to="/files" className={nav}>All files</NavLink>
+          <NavLink to="/contacts" className={nav}>Common contacts</NavLink>
           <NavLink to="/notifications" className={nav}>Notifications{unread > 0 && <span className="count">{unread}</span>}</NavLink>
           {(canManage || dupes > 0) && <NavLink to="/duplicates" className={nav}>Duplicates{dupes > 0 && <span className="count">{dupes}</span>}</NavLink>}
           <NavLink to="/trash" className={nav}>Trash</NavLink>
@@ -105,6 +107,7 @@ export default function App() {
             <Route path="/projects/:projectId" element={<Files />} />
             <Route path="/projects/:projectId/model" element={<Model />} />
             <Route path="/files/:fileId" element={<FileDetail />} />
+            <Route path="/contacts" element={<Contacts />} />
             <Route path="/trash" element={<Trash />} />
             <Route path="/duplicates" element={<Duplicates />} />
             <Route path="/notifications" element={<Notifications onChange={refreshUnread} />} />

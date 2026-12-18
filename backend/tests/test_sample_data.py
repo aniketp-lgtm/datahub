@@ -6,10 +6,10 @@ def test_sample_data(w):
     r = w.admin.post("/api/admin/sample-data")
     assert r.status_code == 201, r.text
     body = r.json()
-    assert body["files"] == 15 and len(body["people"]) == 6
+    assert body["files"] == 17 and len(body["people"]) == 6
     assert w.admin.post("/api/admin/sample-data").status_code == 409
     files = w.admin.get("/api/files?page_size=100").json()
-    assert files["total"] == 14 and all(i["status"] == "ready" for i in files["items"])   # one is in the trash
+    assert files["total"] == 16 and all(i["status"] == "ready" for i in files["items"])   # one is in the trash
     assert w.admin.get("/api/files?q=seagrass").json()["total"] == 2                      # PDF and slides are searchable
     kinds = sorted(d["kind"] for d in w.admin.get("/api/duplicates").json())
     assert kinds == ["repeated_rows", "row_conflict", "row_overlap", "similar_content"]
@@ -36,7 +36,7 @@ def test_reset_reloads_only_the_sample_projects(w):
                                                    "Harbour Expansion (sample)", "Retail Loyalty Study (sample)"]
     assert next(p for p in projects if p["name"].startswith("Harbour"))["id"] != harbour["id"]
     files = w.admin.get("/api/files?page_size=100").json()
-    assert files["total"] == 15 and "mine.csv" not in [i["name"] for i in files["items"]]            # 14 sample + keep.docx
+    assert files["total"] == 17 and "mine.csv" not in [i["name"] for i in files["items"]]            # 16 sample + keep.docx
     assert w.emp.get(f"/api/files/{own}").status_code == 200
     assert len(w.admin.get("/api/admin/users").json()) == users_before                               # same people reused
     assert len(w.admin.get("/api/duplicates").json()) == 4

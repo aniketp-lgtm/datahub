@@ -52,6 +52,14 @@ until the move to production hosting.
   project only. Sheets with changes are rewritten every few minutes and all of them once a day, so
   edits made by hand in a sheet do not last. File contents are never written.
 
+## Added after phase 3
+
+- **Common contacts.** A spreadsheet sheet with a name column and an email or phone column is read as
+  a contact list when it is uploaded. The Common contacts page gathers these people across every
+  project the user has access to (and only those), lists the same person once with every project
+  and file they were found in, and has search, filters and sorting. Contacts belong to their file:
+  a new version replaces them, the trash hides them, and deleting the file for good deletes them.
+
 Not built: virus scan and audio transcription (need a paid worker) and email sending (the
 administrator is shown the confirmation link instead, unless SMTP is configured). Notifications are
 in-site only.
