@@ -44,6 +44,40 @@ def sheet_id_from(url: str) -> str:
     return m.group(1)
 
 
+def google_problem(r, email: str, role: str) -> str | None:
+    """Turns a refusal from Google into plain words, using the reason Google itself gives."""
+    if r.status_code < 400:
+        return None
+    try:
+        err = r.json().get("error", {})
+    except ValueError:
+        err = {}
+    text = str(err.get("message", ""))
+    reasons = {d.get("reason") for d in err.get("details", []) if isinstance(d, dict)}
+    if "SERVICE_DISABLED" in reasons or "has not been used in project" in text or "is disabled" in text:
+        return ("The Google Sheets API is not switched on in the Google Cloud project of the service account. "
+                "In Google Cloud, open that project, search for “Google Sheets API” and press Enable. "
+                "Then wait a few minutes and try again.")
+    if "not supported for this document" in text:
+        return ("This file is still in Excel format. Open it in Google Sheets and choose File → Save as Google "
+                "Sheets, then use the link of the new sheet.")
+    if r.status_code == 403:
+        return (f"Google refused access to this sheet. Check that it is shared with {email} as {role}, and that "
+                f"the link is the sheet you shared. Google said: {text[:200] or 'no reason given'}")
+    if r.status_code == 404:
+        return "Google could not find this sheet. Check the link."
+    if r.status_code == 429:
+        return "Google is limiting requests right now. Try again in a minute."
+    return f"Google Sheets answered with an error ({r.status_code}): {text[:200]}"
+
+
+def google_failure(exc: Exception) -> str:
+    if type(exc).__name__ == "RefreshError":
+        return ("Google rejected the service account key. Check that GOOGLE_SERVICE_ACCOUNT_JSON holds the whole "
+                "key file and that the key was not deleted in Google Cloud.")
+    return f"Google Sheets could not be reached ({type(exc).__name__})."
+
+
 def fetch_google(sheet_id: str) -> list[list]:
     """Reads the Variables tab. DataHub can only read; it never writes to the model sheet."""
     email = service_account_email()
@@ -59,15 +93,12 @@ def fetch_google(sheet_id: str) -> list[list]:
         r = AuthorizedSession(creds).get(url, params={"valueRenderOption": "UNFORMATTED_VALUE",
                                                       "dateTimeRenderOption": "FORMATTED_STRING"}, timeout=20)
     except Exception as exc:
-        raise HTTPException(502, f"Google Sheets could not be reached: {type(exc).__name__}")
-    if r.status_code == 403:
-        raise HTTPException(409, f"DataHub is not allowed to read this sheet. Share it with {email} as a Viewer.")
-    if r.status_code == 404:
-        raise HTTPException(409, "Google could not find this sheet. Check the link.")
-    if r.status_code == 400:
+        raise HTTPException(502, google_failure(exc))
+    if r.status_code == 400 and "Unable to parse range" in r.text:
         raise HTTPException(409, f"The sheet has no tab called “{TAB}”.")
-    if r.status_code != 200:
-        raise HTTPException(502, f"Google Sheets answered with an error ({r.status_code}).")
+    problem = google_problem(r, email, "a Viewer")
+    if problem:
+        raise HTTPException(409, problem)
     return r.json().get("values", [])
 
 

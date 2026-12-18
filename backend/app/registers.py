@@ -10,7 +10,7 @@ from datetime import datetime
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from .clientmodel import service_account_email
+from .clientmodel import google_failure, google_problem, service_account_email
 from .config import get_settings
 from .db import SessionLocal
 from .models import (AuditLog, File, Folder, GroupManager, Project, ProjectAccess, ProjectGroup, Register, User, now)
@@ -42,13 +42,10 @@ class GoogleSheets:
         try:
             r = self.http.request(method, f"{API}/{self.id}{path}", timeout=30, **kw)
         except Exception as exc:
-            raise RegisterError(f"Google Sheets could not be reached ({type(exc).__name__}).")
-        if r.status_code == 403:
-            raise RegisterError(f"DataHub may not write to this sheet. Share it with {self.email} as an Editor.")
-        if r.status_code == 404:
-            raise RegisterError("Google could not find this sheet. Check the link.")
-        if r.status_code >= 400:
-            raise RegisterError(f"Google Sheets answered with an error ({r.status_code}).")
+            raise RegisterError(google_failure(exc))
+        problem = google_problem(r, self.email, "an Editor")
+        if problem:
+            raise RegisterError(problem)
         return r.json()
 
     def tabs(self) -> list[str]:

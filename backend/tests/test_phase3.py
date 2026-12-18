@@ -146,3 +146,25 @@ def test_registers(w, monkeypatch):
     assert w.admin.get("/api/admin/registers").json()["company"]["pending"] is False
     assert w.admin.delete(f"/api/admin/registers/{project['id']}").status_code == 200
     assert w.admin.get("/api/admin/registers").json()["projects"] == []
+
+
+def test_google_refusals_are_explained():
+    from app.clientmodel import google_problem
+
+    class R:
+        def __init__(self, code, body):
+            self.status_code, self._b = code, body
+
+        def json(self):
+            return self._b
+
+    disabled = R(403, {"error": {"code": 403, "status": "PERMISSION_DENIED",
+                                 "message": "Google Sheets API has not been used in project 518010 before or it is disabled.",
+                                 "details": [{"reason": "SERVICE_DISABLED"}]}})
+    assert "not switched on" in google_problem(disabled, "bot@x", "an Editor")
+    not_shared = R(403, {"error": {"message": "The caller does not have permission", "status": "PERMISSION_DENIED"}})
+    msg = google_problem(not_shared, "bot@x", "an Editor")
+    assert "shared with bot@x as an Editor" in msg and "caller does not have permission" in msg
+    excel = R(400, {"error": {"message": "This operation is not supported for this document"}})
+    assert "Excel format" in google_problem(excel, "bot@x", "a Viewer")
+    assert google_problem(R(200, {}), "bot@x", "a Viewer") is None
