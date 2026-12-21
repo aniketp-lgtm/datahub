@@ -184,17 +184,36 @@ td:last-child:has(.btn)>.row{justify-content:flex-end}
 .grid-table th,.grid-table td{padding:6px 10px;border-right:1px solid var(--line);white-space:nowrap;max-width:320px;overflow:hidden;text-overflow:ellipsis;font-size:13px}
 .grid-table thead th{position:sticky;top:0;z-index:1}
 
-/* the editable grid of a linked Google Sheet */
-.sheet td,.sheet th{height:32px}
-.sheet thead th,.sheet .rowno{text-align:center;color:var(--faint);font-size:12px;font-weight:500;background:var(--surface-2);min-width:38px}
-.sheet .rowno{position:sticky;left:0;z-index:1;font-variant-numeric:tabular-nums}
-.sheet tbody tr:hover>td:not(.rowno){background:none}
-.sheet td.can{cursor:cell}
-.sheet td.can:hover,.sheet td.can:focus-visible{box-shadow:inset 0 0 0 1.5px var(--accent);outline:none;background:var(--accent-soft)!important}
-.sheet td.formula{color:var(--muted);background:var(--surface-2);font-style:italic}
-.sheet td.editing{padding:0;overflow:visible;box-shadow:inset 0 0 0 2px var(--accent)}
-.sheet td.editing input{width:100%;min-width:140px;height:32px;border:none;border-radius:0;background:var(--surface);padding:0 10px;font-size:13px;box-shadow:none}
-.sheet td.editing input:focus{box-shadow:none}
+/* the editable grid of a linked Google Sheet, laid out like a spreadsheet */
+.fbar{display:flex;align-items:stretch;border-bottom:1px solid var(--line);background:var(--surface);font-size:13px;min-height:34px}
+.fbar .namebox{flex:none;width:84px;display:flex;align-items:center;padding:0 12px;border-right:1px solid var(--line);font-weight:500;font-variant-numeric:tabular-nums}
+.fbar .fx{flex:none;display:flex;align-items:center;padding:0 12px;border-right:1px solid var(--line);color:var(--faint);font-family:Georgia,"Times New Roman",serif;font-style:italic}
+.fbar .fval{flex:1;min-width:0;display:flex;align-items:center;padding:0 12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:text}
+.fbar .fval.muted{color:var(--muted);cursor:default}
+.sheet-scroll{overflow:auto;max-height:min(620px,70vh);background:var(--surface);outline:none}
+.sheet-scroll:focus-visible{box-shadow:inset 0 0 0 2px var(--ring);border-radius:0}
+table.sheet{table-layout:fixed;border-collapse:separate;border-spacing:0;max-width:none}
+table.sheet th,table.sheet td{height:26px;padding:0 6px;border-right:1px solid var(--line);border-bottom:1px solid var(--line);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:none;font-size:13px;font-weight:400;text-align:left;background:var(--surface);color:var(--text);scroll-margin:28px 0 0 48px}
+table.sheet thead th{position:sticky;top:0;z-index:3;height:24px;text-align:center;font-size:11.5px;font-weight:500;color:var(--muted);background:var(--surface-2)}
+table.sheet thead th.corner{left:0;z-index:4}
+table.sheet tbody th.rowno{position:sticky;left:0;z-index:2;padding:0;text-align:center;font-size:11.5px;font-weight:500;color:var(--muted);background:var(--surface-2);font-variant-numeric:tabular-nums}
+table.sheet thead th.sel,table.sheet tbody th.rowno.sel{background:var(--accent-soft);color:var(--accent-ink);font-weight:600}
+table.sheet tbody tr:hover>td{background:var(--surface)}
+table.sheet tbody tr:hover>th.rowno{background:var(--surface-2)}
+table.sheet tbody tr:hover>th.rowno.sel{background:var(--accent-soft)}
+table.sheet td.right{text-align:right;font-variant-numeric:tabular-nums}
+table.sheet td.can{cursor:cell}
+table.sheet td.formula{color:var(--muted)}
+table.sheet td.selc{box-shadow:inset 0 0 0 2px var(--accent);position:relative;z-index:1}
+table.sheet td.editing{padding:0;overflow:visible;position:relative;z-index:2;box-shadow:inset 0 0 0 2px var(--accent)}
+table.sheet td.editing input{display:block;width:100%;height:100%;min-height:24px;border:none;border-radius:0;background:var(--surface);padding:0 6px;font-size:13px;box-shadow:none}
+table.sheet td.editing input:focus{box-shadow:none}
+.sheet-foot{display:flex;flex-wrap:wrap;align-items:stretch;justify-content:space-between;gap:0 12px;border-top:1px solid var(--line);background:var(--surface-2);border-radius:0 0 var(--r-lg) var(--r-lg)}
+.sheet-tabs{display:flex;min-width:0;overflow-x:auto;border-radius:0 0 0 var(--r-lg)}
+.sheet-tab{flex:none;height:38px;padding:0 18px;border:none;border-right:1px solid var(--line);background:none;color:var(--muted);font-size:13px;font-weight:500;cursor:pointer;white-space:nowrap}
+.sheet-tab:hover{background:var(--line);color:var(--text)}
+.sheet-tab.on{background:var(--surface);color:var(--accent-ink);font-weight:600;box-shadow:inset 0 -2px 0 var(--accent)}
+.sheet-foot .tools{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;padding:4px 12px;min-height:38px}
 
 /* ---- 9. Labels and markers ---- */
 .tag{flex:none;width:32px;height:32px;border-radius:var(--r);font-size:10.5px;font-weight:700;letter-spacing:.02em;display:flex;align-items:center;justify-content:center}
