@@ -61,34 +61,96 @@ class Sheet:
         return _md5("|".join(f"{h}={norm(c)}" for h, c in sorted(zip(self.norm_headers, cells))))
 
 
+_URL = re.compile(r"https?://|www\.", re.I)
+_EG = re.compile(r"^\s*(e\.?\s?g\.?|eg|example|ex)[\s.:,-]+", re.I)
+
+
+def _header_like(cells: list[str]) -> bool:
+    """Short labels, not sentences, links, numbers or examples."""
+    filled = [c for c in cells if c]
+    if not filled:
+        return False
+    if any(len(c) > 120 or _URL.search(c) or _EG.match(c) for c in filled):
+        return False
+    numbers = sum(1 for c in filled if re.fullmatch(r"[-+₹$€£]?[\d.,%\s]+", c))
+    return numbers / len(filled) < 0.5 and len({norm(c) for c in filled}) == len(filled)
+
+
+def _example_row(rows: list[tuple[int, list[str]]]) -> int | None:
+    """The first row (of the top 30) in which several cells are examples ('e.g. …') rather than data."""
+    return next((i for i, (_, cells) in enumerate(rows[:30]) if sum(bool(_EG.match(c)) for c in cells) >= 2), None)
+
+
+def _find_header(rows: list[tuple[int, list[str]]], before: int | None = None) -> int | None:
+    """Index of the row that holds the column names, or None when the sheet has no such row. The first row wins
+    when it looks like one. Title lines, section labels and long text above the table are skipped."""
+    if len(rows) < 2:
+        return 0 if rows else None
+    counts = sorted(sum(1 for c in cells if c) for _, cells in rows[1:12])
+    ref = counts[len(counts) // 2]
+    for i, (_, cells) in enumerate(rows[:before if before is not None else 30]):
+        n = sum(1 for c in cells if c)
+        if not _header_like(cells) or i == len(rows) - 1:
+            continue
+        if n >= (max(2, 0.3 * ref) if i == 0 else max(2, 0.6 * ref)) or ref <= 1:
+            return i
+    return None
+
+
+def _example_name(text: str) -> str:
+    """'e.g. Campus Type, University, Deemed University' -> 'Campus Type'."""
+    t = _EG.sub("", text, count=1)
+    return re.split(r"[,;:\n]| - | – ", t, maxsplit=1)[0].strip()[:60]
+
+
 def _build(name: str, raw_rows) -> Sheet | None:
-    headers, rows, width = None, [], 0
+    rows, width = [], 0
     for row_no, raw in raw_rows:
         cells = [display(c) for c in raw]
         while cells and cells[-1] == "":
             cells.pop()
         if not cells:
             continue
-        if headers is None:
-            headers = [c or f"column {i + 1}" for i, c in enumerate(cells)]
-            seen = {}
-            for i, h in enumerate(headers):  # repeated column names get a number
-                n = seen.get(norm(h), 0)
-                seen[norm(h)] = n + 1
-                if n:
-                    headers[i] = f"{h} ({n + 1})"
-            width = len(headers)
+        rows.append((row_no, cells))
+        width = max(width, len(cells))
+        if len(rows) >= MAX_ROWS + 31:
+            break
+    eg = _example_row(rows)
+    at = _find_header(rows, eg)  # a header comes before the examples that explain the columns
+    if at is None:  # no row of column names: the columns are named from the examples, or numbered
+        headers, rows = [""] * width, (rows[eg:] if eg is not None else rows)
+    else:
+        headers = rows[at][1] + [""] * (width - len(rows[at][1]))
+        rows = rows[at + 1:]
+    drop = set()
+    for i, h in enumerate(headers):  # an empty column name is taken from an "e.g. …" example under it
+        if h:
             continue
+        for k, (row_no, cells) in enumerate(rows[:12]):
+            if i < len(cells) and _EG.match(cells[i]) and _example_name(cells[i]):
+                headers[i] = _example_name(cells[i])
+                drop.add(k)
+                break
+    if drop:  # the example rows only explain the columns; they are not records
+        rows = [r for k, r in enumerate(rows) if k not in drop and not (k < 12 and sum(bool(_EG.match(c)) for c in r[1]) >= 2)]
+    headers = [h or f"column {i + 1}" for i, h in enumerate(headers)]
+    seen = {}
+    for i, h in enumerate(headers):  # repeated column names get a number
+        n = seen.get(norm(h), 0)
+        seen[norm(h)] = n + 1
+        if n:
+            headers[i] = f"{h} ({n + 1})"
+    rows = rows[:MAX_ROWS]
+    width = len(headers)
+    out = []
+    for row_no, cells in rows:
         if len(cells) > width:
             headers += [f"column {i + 1}" for i in range(width, len(cells))]
             width = len(headers)
-        rows.append((row_no, cells))
-        if len(rows) >= MAX_ROWS:
-            break
-    if headers is None or not rows:
+        out.append((row_no, cells))
+    if not out:
         return None
-    rows = [(n, c + [""] * (width - len(c))) for n, c in rows]
-    return Sheet(name, headers, rows)
+    return Sheet(name, headers, [(n, c + [""] * (width - len(c))) for n, c in out])
 
 
 def parse_sheets(filename: str, data: bytes) -> list[Sheet]:

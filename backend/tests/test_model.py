@@ -236,3 +236,27 @@ def test_every_tab_is_read_and_variables_are_ranked(w):
     assert {"Industry", "Seats", "Phone"} <= set(names)                      # dictionary and every data tab combined
     got = {v["name"]: v for v in model(w.pm, w)["draft"]["variables"]}
     assert got["Phone"]["type"] == "text" and got["Seats"]["type"] == "integer" and got["Full name"]["priority"] == 1
+
+
+def test_unmatched_columns_get_suggestions_that_need_approval(w):
+    publish(w.pm, w)
+    data = [["id", "Company full name", "City / Town", "state", "worth"],
+            [1, "Ada", "Porto", "active", 100], [2, "Ben", "Lisbon", "inactive", 500], [3, "Cy", "Faro", "active", 900]]
+    fid = w.upload(w.emp, name="s.csv", content=csv(data)).json()["id"]
+    cols = {c["column"]: c for c in w.emp.get(f"/api/files/{fid}/mapping").json()["sheets"][0]["columns"]}
+    assert cols["City / Town"]["variable"] == "" and cols["City / Town"]["suggested"] == "city"      # not applied yet
+    assert cols["state"]["suggested"] == "status"                                                      # judged from its values
+    assert cols["Company full name"].get("suggested") in (None, "name")
+    assert w.emp.get(f"/api/files/{fid}/mapping").json()["status"] == "needs_review"
+    w.pm.put(f"/api/files/{fid}/mapping", json={"columns": {"City / Town": "city", "state": "status"}})   # approval
+    cols = {c["column"]: c for c in w.emp.get(f"/api/files/{fid}/mapping").json()["sheets"][0]["columns"]}
+    assert cols["City / Town"]["variable"] == "city" and cols["state"]["variable"] == "status"
+
+
+def test_the_header_row_is_found_below_titles_and_examples():
+    from app.rows import parse_sheets
+    s = parse_sheets("a.csv", b"BlueDove handover\n\nName,Company,Role\nAda,X,CEO\nBen,Y,CTO\n")[0]
+    assert s.headers == ["Name", "Company", "Role"] and len(s.rows) == 2 and s.rows[0][0] == 4
+    t = parse_sheets("b.csv", ("Long note about the sources " + "x" * 150 + "\n,Primary Data\n"
+                               ',,"e.g. Campus Type, University","e.g. City & State, Bengaluru"\nBU,,Univ,Bengaluru\n').encode())[0]
+    assert t.headers[2:] == ["Campus Type", "City & State"] and len(t.rows) == 1 and t.rows[0][1][2] == "Univ"

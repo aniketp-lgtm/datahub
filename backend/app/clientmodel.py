@@ -5,6 +5,7 @@ import json
 import re
 import uuid
 from datetime import datetime
+from difflib import SequenceMatcher
 
 from fastapi import HTTPException
 from sqlalchemy import delete, select
@@ -13,7 +14,7 @@ from sqlalchemy.orm import Session
 from .config import get_settings
 from .models import ColumnAlias, File, FileMapping, ModelVersion, now
 from .rows import _ID_NAME as _ID
-from .rows import display, norm, parse_sheets
+from .rows import _build, display, norm, parse_sheets
 from .storage import get_storage
 
 TAB = "Variables"
@@ -110,7 +111,12 @@ def fetch_google(sheet_id: str) -> list[tuple[str, list[list]]]:
     problem = google_problem(r, email, "a Viewer")
     if problem:
         raise HTTPException(409, problem)
-    return [(t, v.get("values", [])) for t, v in zip(titles, r.json().get("valueRanges", []))]
+    tabs = []
+    for t, v in zip(titles, r.json().get("valueRanges", [])):
+        sheet = _build(t, enumerate(v.get("values", []), start=1))  # finds the header row like an uploaded file does
+        if sheet is not None:
+            tabs.append((t, [sheet.headers] + [cells for _, cells in sheet.rows]))
+    return tabs
 
 
 def tabs_from_file(filename: str, data: bytes) -> list[tuple[str, list[list]]]:
@@ -440,6 +446,58 @@ def _lookup(variables: list[dict], learned: dict[str, str | None]) -> dict[str, 
     return out
 
 
+_STOP = {"of", "the", "a", "an", "and", "for", "in", "on", "to", "no", "number", "name"}
+
+
+def _words(text: str) -> set[str]:
+    return {w for w in re.split(r"[^a-z0-9]+", norm(text)) if w and w not in _STOP} or {norm(text)}
+
+
+def _name_score(column: str, v: dict) -> float:
+    c, best = norm(column), 0.0
+    for other in [v["name"], v["label"], *v["aliases"]]:
+        if not other:
+            continue
+        o = norm(other)
+        best = max(best, SequenceMatcher(None, c, o).ratio())
+        a, b = _words(c), _words(o)
+        if a and b:
+            best = max(best, 0.88 if (a <= b or b <= a) and min(len(a), len(b)) >= 1 and len(c) >= 3 and len(o) >= 3
+                       else len(a & b) / len(a | b))
+    return best
+
+
+def _value_score(v: dict, samples: list[str]) -> float:
+    """How well the values in a column fit a variable's rules (strong only for lists of allowed values)."""
+    if not samples:
+        return 0.0
+    if v["type"] == "choice" and v["allowed"]:
+        ok = {norm(a) for a in v["allowed"]}
+        return 0.9 * sum(norm(x) in ok for x in samples) / len(samples)
+    return 0.0
+
+
+def suggest(columns: list[dict], samples: dict[int, list[str]], variables: list[dict], used: set[str]) -> None:
+    """Fills `suggested` on columns that no rule matched: the variable whose name looks like the column's, or whose
+    allowed values the column's values fit. Nothing is applied: a person approves each suggestion."""
+    pairs = []
+    for i, c in enumerate(columns):
+        if c["variable"]:
+            continue
+        for v in variables:
+            if v["name"] in used:
+                continue
+            score = max(_name_score(c["column"], v), _value_score(v, samples.get(i, [])))
+            if score >= 0.75:
+                pairs.append((score, i, v["name"]))
+    taken_c, taken_v = set(), set()
+    for score, i, name in sorted(pairs, reverse=True):
+        if i not in taken_c and name not in taken_v:
+            taken_c.add(i)
+            taken_v.add(name)
+            columns[i]["suggested"] = name
+
+
 def map_file(db: Session, f: File, data: bytes | None = None) -> None:
     """(Re)computes the mapping of one spreadsheet. Without a published model there is nothing to map."""
     db.execute(delete(FileMapping).where(FileMapping.file_id == f.id))
@@ -471,6 +529,8 @@ def map_file(db: Session, f: File, data: bytes | None = None) -> None:
                 unmapped += 1
                 entry["samples"] = [c for c in dict.fromkeys(cells[i] for _, cells in s.rows[:200]) if c][:3]
             columns.append(entry)
+        suggest(columns, {i: [cells[i] for _, cells in s.rows[:300] if cells[i]] for i in range(len(columns))},
+                model.variables, used)
         issues = []
         for i, c in enumerate(columns):
             if not c["variable"]:
