@@ -235,6 +235,19 @@ class Contact(Base):
     location: Mapped[str] = mapped_column(String(300), default="")
 
 
+class ContactSuppression(Base):
+    """People who asked not to be reused in Common contacts. Only scrambled fingerprints are kept, so the
+    list can stop a person coming back without holding their email in the clear."""
+    __tablename__ = "contact_suppressions"
+    id: Mapped[uuid.UUID] = pk()
+    removal_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), index=True)  # one removal can hold several fingerprints
+    hash: Mapped[str] = mapped_column(String(64), index=True)
+    label: Mapped[str] = mapped_column(String(200), default="")      # initials and a masked email, for the administrator
+    reason: Mapped[str] = mapped_column(String(300), default="")
+    removed_by: Mapped[uuid.UUID | None] = fk("users.id", nullable=True, ondelete="SET NULL")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
 FINDING_KINDS = ("similar_content", "repeated_rows", "row_overlap", "row_conflict")
 
 

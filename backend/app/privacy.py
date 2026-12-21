@@ -4,13 +4,13 @@ from datetime import timedelta
 from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.orm import Session
 
-from . import audit
+from . import audit, contacts
 from .config import get_settings
 from .models import (AccessRequest, AuditLog, ConsentRecord, Contact, DataRequest, File, Notification,
                      Project, ProjectAccess, User, now)
 from .storage import get_storage
 
-NOTICE_VERSION = "2026-12"
+NOTICE_VERSION = "2026-12-b"
 # Plain wording, one block per heading. A lawyer should review this before real data is stored.
 NOTICE = [
     ("What we keep about you", "Your name, work email, department, job title, contact number and profile picture; your password "
@@ -19,7 +19,9 @@ NOTICE = [
     ("Why", "To let you sign in, to give you the project files you are allowed to see, to keep a record of who did what, and "
      "to keep the system secure. We do not use it for anything else."),
     ("Other people's details in files", "Spreadsheets uploaded to DataHub may contain names, emails and phone numbers of clients "
-     "and suppliers. DataHub reads these into the Common contacts list for use inside the company."),
+     "and suppliers. DataHub reads these into the Common contacts list for use inside the company. Email addresses and phone numbers "
+     "are hidden there unless someone with upload rights chooses to show them, and each time this is recorded. Anyone can ask to be "
+     "removed from the list, and will not be read in again."),
     ("Who can see it", "Only people the administrators have given access to a project can see that project's files and contacts. "
      "Administrators can see account details."),
     ("How long", "Notifications are deleted after a few months. When an account is deactivated, its personal details are removed "
@@ -99,7 +101,9 @@ def erase(db: Session, user: User, by: User | None) -> None:
     db.execute(delete(AccessRequest).where(AccessRequest.user_id == user.id))
     db.execute(delete(Notification).where(Notification.user_id == user.id))
     # their details as a contact in spreadsheets, and their email inside audit text
-    db.execute(delete(Contact).where(func.lower(Contact.email) == old_email.lower()))
+    mine = list(db.scalars(select(Contact).where(func.lower(Contact.email) == old_email.lower()))) if old_email else []
+    for key in {c.key for c in mine}:
+        contacts.suppress(db, [c for c in mine if c.key == key], "Account erased", by)
     if old_email:
         db.execute(update(AuditLog).where(AuditLog.detail.ilike(f"%{old_email}%")).values(
             detail=func.replace(func.lower(AuditLog.detail), old_email.lower(), "[erased]")))

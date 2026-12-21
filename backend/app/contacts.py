@@ -4,6 +4,8 @@ A sheet counts as a contact list when it has a name column and an email or phone
 Contacts belong to the file they were read from: a new version replaces them, a file in the
 trash hides them, and deleting the file for good deletes them.
 """
+import hashlib
+import hmac
 import re
 import uuid
 
@@ -11,7 +13,9 @@ from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from . import rows as rowlib
-from .models import Contact, File, Project
+from .config import get_settings
+from .models import Contact, ContactSuppression, File, Project
+from .storage import get_storage
 
 MAX_PER_FILE = 5_000
 MAX_READ = 20_000          # rows gathered for one listing
@@ -88,24 +92,96 @@ def read(filename: str, data: bytes) -> list[dict]:
     return out
 
 
+def _h(value: str) -> str:
+    return hmac.new(get_settings().secret_key.encode(), value.encode(), hashlib.sha256).hexdigest()
+
+
+def opaque(key: str) -> str:
+    """What the website is given instead of the real key (which contains the email)."""
+    return _h("k:" + key)
+
+
+def fingerprints(email: str, key: str) -> set[str]:
+    """Scrambled identifiers of a person: their email, and the key used to merge them."""
+    out = {_h("k:" + key)}
+    if email:
+        out.add(_h("e:" + email.casefold()))
+    return out
+
+
+def mask_email(email: str) -> str:
+    if "@" not in email:
+        return email
+    user, domain = email.split("@", 1)
+    return (user[:1] + "•••" if user else "•••") + "@" + domain
+
+
+def mask_phone(phone: str) -> str:
+    total, seen = sum(c.isdigit() for c in phone), 0
+    out = []
+    for ch in phone:
+        if ch.isdigit():
+            seen += 1
+            out.append(ch if seen > total - 3 else "•")
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+def suppressed_hashes(db: Session) -> set[str]:
+    return set(db.scalars(select(ContactSuppression.hash)))
+
+
+def suppress(db: Session, rows: list[Contact], reason: str, by) -> uuid.UUID:
+    """Removes these rows (one person) and remembers not to read them again."""
+    removal = uuid.uuid4()
+    hashes: set[str] = set()
+    for c in rows:
+        hashes |= fingerprints(c.email, c.key)
+    first = rows[0]
+    initials = "".join(w[0].upper() + "." for w in first.name.split()[:3])
+    label = f"{initials} {mask_email(first.email)}".strip()
+    for h in hashes:
+        db.add(ContactSuppression(removal_id=removal, hash=h, label=label[:200], reason=reason[:300],
+                                  removed_by=getattr(by, "id", None)))
+    db.execute(delete(Contact).where(Contact.id.in_([c.id for c in rows])))
+    return removal
+
+
+def reindex(db: Session) -> int:
+    """Reads every spreadsheet again (used when someone is allowed back into the list)."""
+    n = 0
+    for f in db.scalars(select(File).where(File.file_type == "spreadsheet", File.deleted_at.is_(None), File.status == "ready",
+                                           File.extraction_failed.is_(False))):
+        try:
+            with get_storage().open(f.storage_key) as src:
+                extract(db, f, src.read())
+            n += 1
+        except Exception:
+            continue
+    return n
+
+
 def extract(db: Session, f: File, data: bytes | None) -> int:
     """Replaces the contacts read from this file. Safe to run again."""
     db.execute(delete(Contact).where(Contact.file_id == f.id))
     if f.file_type != "spreadsheet" or data is None:
         return 0
-    found = read(f.name, data)
+    blocked = suppressed_hashes(db)
+    found = [c for c in read(f.name, data) if not (fingerprints(c["email"], c["key"]) & blocked)]
     if found:
         db.bulk_insert_mappings(Contact, [{"id": uuid.uuid4(), "project_id": f.project_id, "file_id": f.id, **c}
                                           for c in found])
     return len(found)
 
 
-def gather(db: Session, project_ids) -> list[dict]:
+def gather(db: Session, project_ids, key: str | None = None) -> list[dict]:
     """One entry per person across the given projects, with every place they were found.
     The details shown are those of the most recently uploaded file; other values are listed as 'also'."""
     q = (select(Contact, File.name, File.uploaded_at, Project.name)
          .join(File, File.id == Contact.file_id).join(Project, Project.id == Contact.project_id)
-         .where(Contact.project_id.in_(project_ids), File.deleted_at.is_(None), File.status == "ready")
+         .where(Contact.project_id.in_(project_ids), File.deleted_at.is_(None), File.status == "ready",
+                *([Contact.key == key] if key else []))
          .order_by(File.uploaded_at.desc(), Contact.row_no).limit(MAX_READ))
     people: dict[str, dict] = {}
     for c, file_name, uploaded_at, project_name in db.execute(q):
