@@ -12,10 +12,12 @@ from sqlalchemy.orm import Session
 
 from .config import get_settings
 from .models import ColumnAlias, File, FileMapping, ModelVersion, now
+from .rows import _ID_NAME as _ID
 from .rows import display, norm, parse_sheets
 from .storage import get_storage
 
 TAB = "Variables"
+MAX_TABS = 30
 COLUMNS = ["variable", "label", "type", "unit", "required", "allowed values", "min", "max", "key", "aliases",
            "description"]
 TYPES = ("text", "number", "integer", "date", "yes/no", "choice")
@@ -78,8 +80,8 @@ def google_failure(exc: Exception) -> str:
     return f"Google Sheets could not be reached ({type(exc).__name__})."
 
 
-def fetch_google(sheet_id: str) -> list[list]:
-    """Reads the Variables tab. DataHub can only read; it never writes to the model sheet."""
+def fetch_google(sheet_id: str) -> list[tuple[str, list[list]]]:
+    """Reads every tab of the sheet. DataHub can only read; it never writes to the model sheet."""
     email = service_account_email()
     if not email:
         raise HTTPException(409, "Google Sheets is not connected on this site yet (GOOGLE_SERVICE_ACCOUNT_JSON "
@@ -88,30 +90,44 @@ def fetch_google(sheet_id: str) -> list[list]:
     from google.oauth2 import service_account
     creds = service_account.Credentials.from_service_account_info(
         json.loads(get_settings().google_service_account_json), scopes=[SCOPE])
-    url = f"https://sheets.googleapis.com/v4/spreadsheets/{sheet_id}/values/{TAB}"
+    base = f"https://sheets.googleapis.com/v4/spreadsheets/{sheet_id}"
     try:
-        r = AuthorizedSession(creds).get(url, params={"valueRenderOption": "UNFORMATTED_VALUE",
-                                                      "dateTimeRenderOption": "FORMATTED_STRING"}, timeout=20)
+        session = AuthorizedSession(creds)
+        meta = session.get(base, params={"fields": "sheets.properties.title"}, timeout=20)
+        problem = google_problem(meta, email, "a Viewer")
+        if problem:
+            raise HTTPException(409, problem)
+        titles = [t["properties"]["title"] for t in meta.json().get("sheets", [])][:MAX_TABS]
+        if not titles:
+            return []
+        r = session.get(f"{base}/values:batchGet", params={
+            "ranges": ["'" + t.replace("'", "''") + "'" for t in titles], "valueRenderOption": "UNFORMATTED_VALUE",
+            "dateTimeRenderOption": "FORMATTED_STRING"}, timeout=40)
+    except HTTPException:
+        raise
     except Exception as exc:
         raise HTTPException(502, google_failure(exc))
-    if r.status_code == 400 and "Unable to parse range" in r.text:
-        raise HTTPException(409, f"The sheet has no tab called “{TAB}”.")
     problem = google_problem(r, email, "a Viewer")
     if problem:
         raise HTTPException(409, problem)
-    return r.json().get("values", [])
+    return [(t, v.get("values", [])) for t, v in zip(titles, r.json().get("valueRanges", []))]
 
 
-def table_from_file(filename: str, data: bytes) -> list[list]:
-    """The same layout from an .xlsx or .csv file: the tab called Variables, or else the first tab."""
+def tabs_from_file(filename: str, data: bytes) -> list[tuple[str, list[list]]]:
+    """Every tab of an .xlsx (or the one sheet of a .csv) as a table: header row first."""
     try:
         sheets = parse_sheets(filename, data)
     except Exception:
         raise HTTPException(400, "This file could not be read as a spreadsheet")
     if not sheets:
         raise HTTPException(400, "The file has no rows")
-    s = next((x for x in sheets if norm(x.name) == norm(TAB)), sheets[0])
-    return [s.headers] + [cells for _, cells in s.rows]
+    return [(x.name, [x.headers] + [cells for _, cells in x.rows]) for x in sheets[:MAX_TABS]]
+
+
+def table_from_file(filename: str, data: bytes) -> list[list]:
+    """The tab called Variables, or else the first tab (kept for the template layout)."""
+    tabs = tabs_from_file(filename, data)
+    return next((t for n, t in tabs if norm(n) == norm(TAB)), tabs[0][1])
 
 
 # ---- reading and validating the model ----
@@ -121,6 +137,108 @@ def _number(text: str) -> float | None:
         return float(text.replace(",", "").replace(" ", ""))
     except ValueError:
         return None
+
+
+TYPE_WORDS = {"string": "text", "str": "text", "varchar": "text", "free text": "text", "alphanumeric": "text",
+              "float": "number", "numeric": "number", "double": "number", "currency": "number", "percentage": "number",
+              "percent": "number", "amount": "number", "int": "integer", "whole number": "integer", "count": "integer",
+              "bool": "yes/no", "boolean": "yes/no", "yes-no": "yes/no", "yes / no": "yes/no", "yesno": "yes/no",
+              "datetime": "date", "timestamp": "date", "enum": "choice", "list": "choice", "dropdown": "choice",
+              "category": "choice", "categorical": "choice", "select": "choice"}
+HEADER_WORDS = {
+    "variable": ("variable name", "field", "field name", "column", "column name", "attribute", "parameter"),
+    "label": ("display name", "title"), "type": ("data type", "datatype", "field type", "format"),
+    "unit": ("units", "uom"), "required": ("mandatory", "is required"), "allowed values": (
+        "options", "allowed", "valid values", "possible values", "choices", "categories", "values"),
+    "min": ("minimum",), "max": ("maximum",), "key": ("identifier", "is key", "primary key"),
+    "aliases": ("synonyms", "also known as", "alternative names", "other names"),
+    "description": ("definition", "notes", "comment", "comments", "meaning")}
+_CANON = {w: k for k, ws in HEADER_WORDS.items() for w in ws} | {k: k for k in HEADER_WORDS}
+
+
+def definition_table(table: list[list]) -> list[list] | None:
+    """If this tab lists variables (one per row, with columns such as type or description), returns it with the
+    column names changed to the standard ones. Otherwise None."""
+    rows = [[display(c) for c in r] for r in table]
+    rows = [r for r in rows if any(r)]
+    if len(rows) < 2:
+        return None
+    header = [_CANON.get(norm(h), norm(h)) for h in rows[0]]
+    if "variable" not in header and "name" in header and "type" in header:
+        header[header.index("name")] = "variable"
+    others = {h for h in header if h in HEADER_WORDS and h != "variable"}
+    if "variable" in header and (len(others) >= 2 or "variable" in [norm(h) for h in rows[0]]):
+        return [header] + rows[1:]
+    return None
+
+
+def _kind(values: list[str]) -> str:
+    """The best type for a column, judged from what is in it."""
+    if all(norm(v) in _YES | _NO - {""} for v in values) and len({norm(v) for v in values}) > 1 \
+            and not all(norm(v).isdigit() for v in values):
+        return "yes/no"
+    numbers = [_number(v) for v in values]
+    if all(n is not None for n in numbers):
+        return "integer" if all(n.is_integer() for n in numbers) else "number"
+    if all(_is_date(v) for v in values):
+        return "date"
+    distinct = {norm(v) for v in values}
+    if 2 <= len(distinct) <= 10 and len(values) >= 3 * len(distinct):
+        return "choice"
+    return "text"
+
+
+_GENERIC = re.compile(r"^column \d+$")
+
+
+def infer_model(tabs: list[tuple[str, list[list]]]) -> list[dict]:
+    """Works out the variables from the columns of every tab: each column name becomes a variable, its type
+    and allowed values are judged from the values under it. The same column in several tabs is one variable."""
+    columns: dict[str, dict] = {}
+    for tab, table in tabs:
+        rows = [[display(c) for c in r] for r in table]
+        rows = [r for r in rows if any(r)]
+        if len(rows) < 2:
+            continue
+        for i, head in enumerate(rows[0]):
+            head = head.strip()
+            if not head or _GENERIC.match(norm(head)):
+                continue
+            c = columns.setdefault(norm(head), {"name": head, "values": [], "rows": 0, "tabs": set()})
+            c["tabs"].add(tab)
+            for r in rows[1:]:
+                c["rows"] += 1
+                if i < len(r) and r[i].strip():
+                    c["values"].append(r[i].strip())
+    out, key_taken = [], False
+    for c in columns.values():
+        if not c["values"]:
+            continue
+        vals, kind = c["values"], _kind(c["values"])
+        allowed = sorted({v for v in vals}, key=str.casefold) if kind == "choice" else []
+        if kind == "choice":  # one spelling per value, even when the cases differ
+            allowed = list({norm(v): v for v in sorted(vals, key=str.casefold)}.values())
+        unique = len({norm(v) for v in vals}) == len(vals) == c["rows"] and len(vals) >= 3
+        key = unique and not key_taken and bool(_ID.search(norm(c["name"])))
+        key_taken = key_taken or key
+        out.append({"name": c["name"], "label": "", "type": kind, "unit": "", "required": False, "allowed": allowed,
+                    "min": None, "max": None, "key": key, "aliases": [],
+                    "description": "Found in: " + ", ".join(sorted(c["tabs"]))[:200]})
+    return out
+
+
+def build_model(tabs: list[tuple[str, list[list]]]) -> tuple[list[dict], list[str], str]:
+    """Reads every tab. A tab that lists variables (name, type, allowed values, …) is used as it is; otherwise the
+    variables are worked out from the columns of the data tabs. Returns variables, problems, and how it was read."""
+    defined = [(n, t) for n, t in ((n, definition_table(t)) for n, t in tabs) if t is not None]
+    if defined:
+        name, table = next((x for x in defined if norm(x[0]) == norm(TAB)), defined[0])
+        variables, errors = parse_model(table)
+        return variables, errors, f"the “{name}” tab"
+    variables = infer_model(tabs)
+    errors = [] if variables else ["No variables could be found: none of the tabs has a header row with data "
+                                   "underneath it."]
+    return variables, errors, "worked out from the columns"
 
 
 def parse_model(table: list[list]) -> tuple[list[dict], list[str]]:
@@ -147,6 +265,7 @@ def parse_model(table: list[list]) -> tuple[list[dict], list[str]]:
             continue
         seen[norm(name)] = n
         vtype = norm(get(r, "type")) or "text"
+        vtype = TYPE_WORDS.get(vtype, vtype)
         if vtype not in TYPES:
             errors.append(f"{where}: type “{get(r, 'type')}” is not known. Use one of: {', '.join(TYPES)}.")
             vtype = None

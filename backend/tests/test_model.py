@@ -92,10 +92,10 @@ def test_google_sheet_connection(w, monkeypatch):
     assert w.pm.put(f"/api/projects/{w.p1}/model/connection", json={"sheet_url": url}).status_code == 200
     assert w.pm.post(f"/api/projects/{w.p1}/model/fetch").status_code == 409                # no service account on the site
     asked = []
-    monkeypatch.setattr(cm, "fetch_google", lambda sheet_id: asked.append(sheet_id) or MODEL)
+    monkeypatch.setattr(cm, "fetch_google", lambda sheet_id: asked.append(sheet_id) or [("Variables", MODEL)])
     assert w.pm.post(f"/api/projects/{w.p1}/model/fetch").json() == {"variables": 5, "errors": 0}
     assert asked == ["1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789"]
-    assert model(w.pm, w)["draft"]["source"] == "Google Sheet"
+    assert model(w.pm, w)["draft"]["source"].startswith("Google Sheet")
 
 
 def test_mapping_checks_and_remembered_columns(w):
@@ -168,3 +168,46 @@ def test_record_search_uses_the_model_and_respects_access(w):
     assert next(f for f in pick(status={"any": ["inactive"]})["facets"] if f["name"] == "status")["options"][0]["count"] == 2
     assert w.emp.post(url, json={"q": "lisbon"}).json()["total"] == 1
     assert w.outsider.post(url, json={}).status_code == 404
+
+
+def test_model_is_worked_out_from_any_tabs(w):
+    from openpyxl import Workbook
+    wb = Workbook()
+    a = wb.active
+    a.title = "Clients"
+    a.append(["Client ID", "Company", "Region", "Revenue", "Signed on", "Active"])
+    for i in range(1, 13):
+        a.append([i, f"Firm {i}", ["North", "South", "East"][i % 3], i * 1000.5, f"2025-01-{i:02d}", "yes" if i % 2 else "no"])
+    b = wb.create_sheet("Notes")
+    b.append(["Region", "Comment"])
+    for i in range(6):
+        b.append(["West" if i else "North", f"note {i} is a long free text {i}"])
+    buf = io.BytesIO()
+    wb.save(buf)
+    r = w.pm.post(f"/api/projects/{w.p1}/model/upload", files={"file": ("any.xlsx", buf.getvalue())})
+    assert r.status_code == 200 and r.json()["errors"] == 0
+    d = model(w.pm, w)["draft"]
+    got = {v["name"]: v for v in d["variables"]}
+    assert "worked out" in d["source"] and set(got) == {"Client ID", "Company", "Region", "Revenue", "Signed on", "Active", "Comment"}
+    assert got["Client ID"]["type"] == "integer" and got["Client ID"]["key"] is True
+    assert got["Revenue"]["type"] == "number" and got["Signed on"]["type"] == "date" and got["Active"]["type"] == "yes/no"
+    assert got["Region"]["type"] == "choice" and set(got["Region"]["allowed"]) == {"North", "South", "East", "West"}
+    assert got["Company"]["type"] == "text" and "Clients" in got["Region"]["description"] and "Notes" in got["Region"]["description"]
+    assert w.pm.post(f"/api/projects/{w.p1}/model/publish", json={}).status_code == 200
+
+
+def test_a_dictionary_tab_with_other_column_names_is_understood(w):
+    rows = [["Field name", "Data type", "Options", "Notes"], ["colour", "Dropdown", "red, blue", "paint"],
+            ["weight", "Float", "", ""], ["fragile", "Boolean", "", ""]]
+    from openpyxl import Workbook
+    wb = Workbook()
+    wb.active.title = "Cover"
+    wb.active.append(["This is the project", "2025"])
+    ws = wb.create_sheet("Data dictionary")
+    for r in rows:
+        ws.append(r)
+    buf = io.BytesIO()
+    wb.save(buf)
+    assert w.pm.post(f"/api/projects/{w.p1}/model/upload", files={"file": ("d.xlsx", buf.getvalue())}).json()["errors"] == 0
+    got = {v["name"]: v["type"] for v in model(w.pm, w)["draft"]["variables"]}
+    assert got == {"colour": "choice", "weight": "number", "fragile": "yes/no"}

@@ -63,7 +63,7 @@ export default function Model() {
           <h1>Client model</h1>
           <div className="sub">The model defines this project's variables. Every spreadsheet uploaded to the project is matched to it and checked against its rules.</div>
         </div>
-        <a className="btn" href="/api/model-template">Download the template</a>
+        <a className="btn" href="/api/model-template">Download the optional template</a>
       </div>
 
       {d.can_manage && (
@@ -75,11 +75,11 @@ export default function Model() {
             <button className="btn pri" disabled={busy || !d.sheet_url || !d.google_ready} onClick={() => act(() => api(`${base}/fetch`, { method: "POST" }), "Sheet read. Review it below.")}>Check the sheet for changes</button>
           </div>
           {d.google_ready
-            ? <div className="small">DataHub only reads the sheet. Share it with <strong>{d.service_account_email}</strong> as a Viewer. The variables go on a tab called “Variables”.</div>
-            : <div className="banner">Google Sheets is not connected on this site yet (an administrator has to add the Google service account). Until then, upload the model as a file with the same layout.</div>}
+            ? <div className="small">DataHub only reads the sheet. Share it with <strong>{d.service_account_email}</strong> as a Viewer. DataHub reads every tab and works out the variables itself, so no particular layout or tab name is needed.</div>
+            : <div className="banner">Google Sheets is not connected on this site yet (an administrator has to add the Google service account). Until then, upload the model as a file.</div>}
           <div className="row">
             <input ref={input} type="file" accept=".xlsx,.csv" hidden onChange={(e) => e.target.files?.[0] && upload(e.target.files[0])} />
-            <button className="btn sm" disabled={busy} onClick={() => input.current?.click()}>Upload the model as a file instead</button>
+            <button className="btn sm" disabled={busy} onClick={() => input.current?.click()}>Upload the model as a file (any layout, any tabs)</button>
           </div>
         </div>
       )}
@@ -112,7 +112,7 @@ export default function Model() {
 
       <div className="card">
         <div className="pad"><h2>{d.current ? `Published model, version ${d.current.version_no}` : "No model published yet"}</h2>
-          <div className="small">{d.current ? `${d.current.variable_count} variables · published ${when(d.current.created_at)} by ${d.current.by}` : d.can_manage ? "Download the template, fill it in, then check or upload it above." : "A project manager publishes the model."}</div></div>
+          <div className="small">{d.current ? `${d.current.variable_count} variables · published ${when(d.current.created_at)} by ${d.current.by}` : d.can_manage ? "Upload any spreadsheet that describes the client above; DataHub reads every tab and works out the variables." : "A project manager publishes the model."}</div></div>
         {d.current && <Variables list={d.current.variables ?? []} />}
       </div>
 

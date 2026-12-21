@@ -76,8 +76,9 @@ def connect_sheet(project_id: uuid.UUID, body: SheetLink, user: User = Depends(c
     return {"ok": True}
 
 
-def _save_draft(db: Session, user: User, project: Project, table: list[list], source: str) -> dict:
-    variables, errors = cm.parse_model(table)
+def _save_draft(db: Session, user: User, project: Project, tabs: list, source: str) -> dict:
+    variables, errors, how = cm.build_model(tabs)
+    source = f"{source} ({how})"[:300]
     db.execute(delete(ModelVersion).where(ModelVersion.project_id == project.id, ModelVersion.status == "draft"))
     db.add(ModelVersion(project_id=project.id, status="draft", variables=variables, errors=errors, source=source,
                         created_by=user.id))
@@ -100,7 +101,7 @@ def fetch_from_google(project_id: uuid.UUID, user: User = Depends(current_user),
 @router.post("/projects/{project_id}/model/upload")
 def upload_model_file(project_id: uuid.UUID, file: UploadFile, user: User = Depends(current_user),
                       db: Session = Depends(get_db)):
-    """The same layout as a file (.xlsx or .csv), for trying things out without Google."""
+    """The model as a file (.xlsx or .csv). Every tab is read; the variables are found automatically."""
     project = _manage(db, user, project_id)
     name = (file.filename or "").split("/")[-1]
     if name.rsplit(".", 1)[-1].lower() not in ("xlsx", "xlsm", "csv"):
@@ -108,7 +109,7 @@ def upload_model_file(project_id: uuid.UUID, file: UploadFile, user: User = Depe
     data = file.file.read(MAX_MODEL_BYTES + 1)
     if len(data) > MAX_MODEL_BYTES:
         raise HTTPException(413, "The model file is too large")
-    return _save_draft(db, user, project, cm.table_from_file(name, data), f"File: {name[:200]}")
+    return _save_draft(db, user, project, cm.tabs_from_file(name, data), f"File: {name[:150]}")
 
 
 @router.delete("/projects/{project_id}/model/draft")
