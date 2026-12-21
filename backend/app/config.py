@@ -43,9 +43,8 @@ class Settings(BaseSettings):
     smtp_password: str = ""
     smtp_from: str = ""
 
-    # Privacy: who people complain to, how fast requests must be answered, how long things are kept.
+    # Privacy: who people complain to, and how long things are kept.
     grievance_email: str = ""
-    privacy_response_days: int = 30
     retention_read_notifications_days: int = 90
     retention_notifications_days: int = 180
     retention_deactivated_days: int = 365

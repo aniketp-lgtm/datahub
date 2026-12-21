@@ -3,7 +3,7 @@ import { api } from "../api";
 import { Status, useApp, useLoad } from "../ctx";
 
 export type NoticeData = { version: string; sections: { title: string; text: string }[]; grievance_email: string; admins: { name: string; email: string }[];
-  response_days: number; accepted_version: string | null; accepted_at: string | null; history: { action: string; version: string; at: string }[] };
+  accepted_version: string | null; accepted_at: string | null; history: { action: string; version: string; at: string }[] };
 
 export function NoticeBody({ n }: { n: NoticeData }) {
   return (
@@ -12,7 +12,7 @@ export function NoticeBody({ n }: { n: NoticeData }) {
       <div>
         <h3>Questions or complaints</h3>
         <p style={{ margin: "4px 0 0", color: "var(--muted)", maxWidth: "70ch" }}>
-          {n.grievance_email ? <>Write to <a href={`mailto:${n.grievance_email}`}>{n.grievance_email}</a>, or use</> : "Use"} the form under Settings, Privacy and data. We answer within {n.response_days} days. Administrators: {n.admins.map((a) => a.name).join(", ") || "none listed"}.
+          {n.grievance_email ? <>Write to <a href={`mailto:${n.grievance_email}`}>{n.grievance_email}</a>, or contact</> : "Contact"} an administrator: {n.admins.map((a) => a.name).join(", ") || "none listed"}.
         </p>
       </div>
       <div className="small">Notice version {n.version}</div>

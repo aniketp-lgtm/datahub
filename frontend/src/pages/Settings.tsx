@@ -539,19 +539,10 @@ function AccountSection({ data }: Section) {
 
 /* ---------- 7. privacy and data ---------- */
 
-type PReq = { id: string; ref: string; kind: string; subject: string; status: string; created_at: string; due_at: string; resolution: string; overdue: boolean };
-
 function PrivacySection() {
-  const { toast, confirm } = useApp();
+  const { toast } = useApp();
   const notice = useLoad<NoticeData>(() => api("/privacy/notice"), []);
-  const reqs = useLoad<PReq[]>(() => api("/privacy/requests"), []);
-  const [g, setG] = useState({ subject: "", body: "" });
-  const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
   const [showNotice, setShowNotice] = useState(false);
-  useUnsavedGuard(!!(g.subject || g.body));
-  const hasErasure = (reqs.data ?? []).some((r) => r.kind === "erasure" && r.status === "open");
-
   const download = async () => {
     try {
       const res = await fetch("/api/privacy/my-data", { credentials: "same-origin" });
@@ -561,25 +552,15 @@ function PrivacySection() {
       toast("Your data was downloaded.");
     } catch (e: any) { toast(e.message); }
   };
-  const erase = async () => {
-    if (!(await confirm("This withdraws your consent and asks an administrator to erase your account and personal details. Files you uploaded stay, under the name \"Deleted user\". You will keep access until they act on it.", { title: "Delete my account and data?", action: "Send request", danger: true }))) return;
-    try { await api("/privacy/requests", { method: "POST", json: { kind: "erasure" } }); toast("Request sent."); reqs.reload(); } catch (e: any) { toast(e.message); }
-  };
-  const complain = async (e: FormEvent) => {
-    e.preventDefault(); setError(""); setBusy(true);
-    try { const r = await api("/privacy/requests", { method: "POST", json: { kind: "grievance", ...g } }); setG({ subject: "", body: "" }); toast(`Sent. Your reference is ${r.ref}.`); reqs.reload(); }
-    catch (err: any) { setError(err.message); } finally { setBusy(false); }
-  };
   const n = notice.data;
   return (
     <section className="sect">
-      <Head title="Privacy and data">What DataHub keeps about you, and what you can ask for.</Head>
+      <Head title="Privacy and data">What DataHub keeps about you.</Head>
       <Status error={notice.error} loading={notice.loading && !n} />
       {n && (
         <div className="card">
           <dl className="dl">
             <div><dt>Privacy notice you accepted</dt><dd>{n.accepted_version ? `Version ${n.accepted_version}, ${n.accepted_at ? when(n.accepted_at) : ""}` : "Not yet"}</dd></div>
-            <div><dt>Answers within</dt><dd>{n.response_days} days</dd></div>
           </dl>
           <div className="sfoot"><span className="small">The notice explains what is kept, why, for how long and who sees it.</span><button className="btn" onClick={() => setShowNotice(!showNotice)}>{showNotice ? "Hide the notice" : "Read the notice"}</button></div>
           {showNotice && <div className="pad" style={{ borderTop: "1px solid var(--line)" }}><NoticeBody n={n} /></div>}
@@ -588,28 +569,9 @@ function PrivacySection() {
       <div className="card">
         <ul className="toggles">
           <li><div><strong>Download my data</strong><div className="small">A file with your account details, access, activity and anything held about you. It never includes your password.</div></div><button className="btn" onClick={download}>Download</button></li>
-          <li><div><strong>Withdraw consent and delete my account</strong><div className="small">An administrator erases your personal details. Files you uploaded stay, under "Deleted user".</div></div>
-            <button className="btn danger" disabled={hasErasure} onClick={erase}>{hasErasure ? "Request open" : "Request deletion"}</button></li>
         </ul>
       </div>
-      <form className="card" onSubmit={complain}>
-        <div className="pad stack" style={{ gap: 14 }}>
-          <div><h3>Make a complaint about how your data is handled</h3><div className="small">You get a reference number and an answer within {n?.response_days ?? 30} days. Corrections to your own details can be made in My profile.</div></div>
-          <label className="field">Title<input type="text" value={g.subject} maxLength={200} onChange={(e) => setG({ ...g, subject: e.target.value })} /></label>
-          <label className="field">What happened<textarea rows={4} maxLength={2000} value={g.body} onChange={(e) => setG({ ...g, body: e.target.value })} style={{ height: "auto", padding: 10 }} /></label>
-          {error && <div className="error" role="alert">{error}</div>}
-          <div><button className="btn pri" disabled={busy || g.subject.trim().length < 3 || g.body.trim().length < 10}>{busy ? "Sending…" : "Send complaint"}</button></div>
-        </div>
-      </form>
-      <div className="card scroll">
-        <div className="pad"><h3>Your requests</h3></div>
-        {(reqs.data ?? []).length === 0 ? <div className="empty">You have not made any requests.</div> : (
-          <table><thead><tr><th>Reference</th><th>Request</th><th>Sent</th><th>Status</th></tr></thead>
-            <tbody>{reqs.data!.map((r) => (
-              <tr key={r.id}><td><strong>{r.ref}</strong></td><td>{r.subject}{r.resolution && <div className="small">Answer: {r.resolution}</div>}</td><td className="num">{day(r.created_at)}</td>
-                <td><span className={"pill " + (r.status === "resolved" ? "good" : r.status === "declined" ? "grey" : "warn")}>{r.status === "open" ? "Open" : r.status === "resolved" ? "Resolved" : "Declined"}</span>{r.status === "open" && <div className="small">Answer due {day(r.due_at)}</div>}</td></tr>))}</tbody></table>
-        )}
-      </div>
+      <div className="small">To have your account erased, withdraw consent or make a complaint, contact an administrator.</div>
     </section>
   );
 }

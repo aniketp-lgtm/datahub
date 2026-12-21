@@ -381,25 +381,3 @@ class ConsentRecord(Base):
     version: Mapped[str] = mapped_column(String(20))
     at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     __table_args__ = (CheckConstraint("action in ('accepted', 'withdrawn')", name="ck_consent_action"),)
-
-
-class DataRequest(Base):
-    """A person's request about their own data: erasure, or a grievance."""
-    __tablename__ = "data_requests"
-    id: Mapped[uuid.UUID] = pk()
-    ref: Mapped[str] = mapped_column(String(20), unique=True)
-    user_id: Mapped[uuid.UUID] = fk("users.id", ondelete="CASCADE", index=True)
-    kind: Mapped[str] = mapped_column(String(20))
-    subject: Mapped[str] = mapped_column(String(200))
-    body: Mapped[str] = mapped_column(String(2000), default="")
-    status: Mapped[str] = mapped_column(String(20), default="open")
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
-    due_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
-    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    resolved_by: Mapped[uuid.UUID | None] = fk("users.id", nullable=True)
-    resolution: Mapped[str] = mapped_column(String(1000), default="")
-    user: Mapped[User] = relationship(foreign_keys=[user_id])
-    __table_args__ = (
-        CheckConstraint("kind in ('erasure', 'grievance')", name="ck_request_kind"),
-        CheckConstraint("status in ('open', 'resolved', 'declined')", name="ck_data_request_status"),
-    )

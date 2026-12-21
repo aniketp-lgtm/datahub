@@ -182,8 +182,7 @@ TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:5432/datahub_test python -m py
 ## Privacy (DPDP groundwork)
 
 - **Notice and consent:** everyone must accept the privacy notice (text in `backend/app/privacy.py`, version `NOTICE_VERSION`) after signing in; changing the version asks everyone again. Acceptances and withdrawals are stored in `consent_records`.
-- **My data:** Settings, Privacy and data: download everything held about you, request deletion (this also records a withdrawal of consent), send a complaint. Requests get a reference (`PR-…`) and a due date (`PRIVACY_RESPONSE_DAYS`, default 30).
-- **Administrators:** the Privacy requests page lists requests; "Erase data" removes a person's details but keeps their uploads under "Deleted user".
+- **My data:** Settings, Privacy and data: read the notice and download everything held about you. Deletion, withdrawal of consent and complaints go through an administrator (there is no request form).
 - **Clean-up, daily:** read notifications after 90 days, all notifications after 180, accounts deactivated for 365 days are erased (`RETENTION_*` settings). Set `GRIEVANCE_EMAIL` to show a complaints address in the notice.
 - Have a lawyer review the notice wording before real data is stored.
 - **Common contacts controls:** emails and phone numbers are masked in the list; people who can upload to a project (and managers and administrators) can show them, and each reveal is written to the audit log. Search only matches email and phone for people who may show them. Administrators can remove a person from Common contacts for good (only scrambled fingerprints are kept, made with `SECRET_KEY`, so changing that key makes removals stop matching); erasing an account does the same.

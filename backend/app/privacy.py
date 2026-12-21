@@ -6,11 +6,11 @@ from sqlalchemy.orm import Session
 
 from . import audit, contacts
 from .config import get_settings
-from .models import (AccessRequest, AuditLog, ConsentRecord, Contact, DataRequest, File, Notification,
+from .models import (AccessRequest, AuditLog, ConsentRecord, Contact, File, Notification,
                      Project, ProjectAccess, User, now)
 from .storage import get_storage
 
-NOTICE_VERSION = "2026-12-b"
+NOTICE_VERSION = "2026-12-c"
 # Plain wording, one block per heading. A lawyer should review this before real data is stored.
 NOTICE = [
     ("What we keep about you", "Your name, work email, department, job title, contact number and profile picture; your password "
@@ -26,8 +26,8 @@ NOTICE = [
      "Administrators can see account details."),
     ("How long", "Notifications are deleted after a few months. When an account is deactivated, its personal details are removed "
      "after a retention period. The audit log is kept for security and legal reasons."),
-    ("Your rights", "You can see and correct your details in Settings, download a copy of your data, ask for your account and "
-     "data to be erased, withdraw your consent, and complain. Requests are answered within the time stated on the request."),
+    ("Your rights", "You can see and correct your details in Settings and download a copy of your data. To ask for your account and "
+     "data to be erased, to withdraw your consent, or to complain, contact an administrator."),
 ]
 
 
@@ -63,10 +63,7 @@ def export(db: Session, user: User) -> dict:
                     "accepted_at": user.notice_at.isoformat() if user.notice_at else None,
                     "consent_history": [{"action": c.action, "version": c.version, "at": c.at.isoformat()}
                                         for c in db.scalars(select(ConsentRecord).where(ConsentRecord.user_id == user.id)
-                                                            .order_by(ConsentRecord.at))],
-                    "requests": [{"ref": r.ref, "kind": r.kind, "subject": r.subject, "status": r.status,
-                                  "created_at": r.created_at.isoformat()}
-                                 for r in db.scalars(select(DataRequest).where(DataRequest.user_id == user.id))]},
+                                                            .order_by(ConsentRecord.at))],},
         "project_access": [{"project": projects.get(g.project_id, ""), "level": g.level,
                             "granted_at": g.granted_at.isoformat()} for g in grants],
         "access_requests": [{"project": projects.get(r.project_id, ""), "level": r.level, "reason": r.reason,
@@ -107,7 +104,6 @@ def erase(db: Session, user: User, by: User | None) -> None:
     if old_email:
         db.execute(update(AuditLog).where(AuditLog.detail.ilike(f"%{old_email}%")).values(
             detail=func.replace(func.lower(AuditLog.detail), old_email.lower(), "[erased]")))
-    db.execute(update(DataRequest).where(DataRequest.user_id == user.id, DataRequest.kind == "grievance").values(body=""))
     audit.log(db, by or user, "Personal data erased", detail=f"account {tag}")
 
 

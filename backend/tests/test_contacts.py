@@ -109,7 +109,12 @@ def test_removed_people_are_not_read_in_again(w):
 def test_erasing_an_account_also_keeps_the_person_out_of_contacts(w):
     w.upload(w.emp, name="people.csv", content=b"Name,Email\nEmp Person,emp@example.com\n")
     assert names(w.admin) == ["Emp Person"]
-    assert w.admin.post(f"/api/privacy/admin/erase/{w.ids['emp']}").status_code == 200
+    from app import privacy
+    from app.db import SessionLocal
+    from app.models import User
+    with SessionLocal() as db:
+        privacy.erase(db, db.get(User, w.ids["emp"]), None)
+        db.commit()
     assert names(w.admin) == []
     w.upload(w.pm, name="again.csv", content=b"Name,Email\nEmp Person,emp@example.com\n")
     assert names(w.admin) == []
