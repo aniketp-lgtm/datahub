@@ -98,6 +98,7 @@ def update_user(user_id: uuid.UUID, body: UserUpdate, admin: User = Depends(requ
     if body.is_active is not None and body.is_active != user.is_active:
         changes.append("reactivated" if body.is_active else "deactivated")
         user.is_active = body.is_active
+        user.deactivated_at = None if body.is_active else now()
     if body.group_ids is not None or body.system_role is not None:
         current = list(db.scalars(select(GroupManager.group_id).where(GroupManager.user_id == user.id)))
         _set_groups(db, user, body.group_ids if body.group_ids is not None else current)

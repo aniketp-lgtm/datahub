@@ -19,6 +19,8 @@ import Notifications from "./pages/Notifications";
 import Registers from "./pages/Registers";
 import Contacts from "./pages/Contacts";
 import Settings from "./pages/Settings";
+import Notice from "./pages/Notice";
+import PrivacyAdmin from "./pages/PrivacyAdmin";
 
 const ROLE = { admin: "Administrator", manager: "Manager", user: "Employee" };
 
@@ -29,6 +31,8 @@ export default function App() {
   const [pending, setPending] = useState(0);
   const [dupes, setDupes] = useState(0);
   const [unread, setUnread] = useState(0);
+  const [privacyOpen, setPrivacyOpen] = useState(0);
+  const [privacyTick, setPrivacyTick] = useState(0);
   const [dialog, setDialog] = useState<DialogRequest | null>(null);
   const [navOpen, setNavOpen] = useState(false);       // the side menu on small screens
   const [menuOpen, setMenuOpen] = useState(false);     // the account menu
@@ -57,6 +61,12 @@ export default function App() {
     if (!canManage) return;
     api("/access-requests").then((d) => setPending(d.to_decide.length)).catch(() => {});
   }, [canManage, location.pathname]);
+
+  const isAdmin = me?.system_role === "admin";
+  useEffect(() => {
+    if (!isAdmin) return;
+    api("/privacy/admin/requests?status=open").then((d) => setPrivacyOpen(d.items.length)).catch(() => {});
+  }, [isAdmin, location.pathname, privacyTick]);
 
   const signedIn = !!me;
   useEffect(() => {
@@ -102,6 +112,7 @@ export default function App() {
   if (location.pathname === "/verify") return <Verify />;
   if (me === undefined) return <div className="center" role="status">Loading…</div>;
   if (me === null) return <Login onDone={refreshMe} />;
+  if (me.notice_needed) return <AppCtx.Provider value={{ me, config, toast, refreshMe, confirm, ask }}><Notice gate onDone={refreshMe} onLogout={() => api("/auth/logout", { method: "POST" }).finally(() => setMe(null))} /></AppCtx.Provider>;
 
   const logout = () => api("/auth/logout", { method: "POST" }).finally(() => setMe(null));
   const nav = ({ isActive }: { isActive: boolean }) => "nav" + (isActive ? " on" : "");
@@ -136,6 +147,7 @@ export default function App() {
           {me.system_role === "admin" && <div className="sec">ADMIN</div>}
           {me.system_role === "admin" && item("/users", "users", "Users and groups")}
           {me.system_role === "admin" && item("/registers", "sheet", "Sheets registers")}
+          {me.system_role === "admin" && item("/privacy", "access", "Privacy requests", privacyOpen)}
           <div className="account" ref={account}>
             {menuOpen && (
               <div className="menu">
@@ -167,6 +179,7 @@ export default function App() {
             <Route path="/trash" element={<Trash />} />
             <Route path="/duplicates" element={<Duplicates />} />
             <Route path="/notifications" element={<Notifications onChange={refreshUnread} />} />
+            <Route path="/privacy" element={me.system_role === "admin" ? <PrivacyAdmin onChange={() => setPrivacyTick((t) => t + 1)} /> : <Navigate to="/" />} />
             <Route path="/registers" element={me.system_role === "admin" ? <Registers /> : <Navigate to="/" />} />
             <Route path="/access" element={canManage ? <Access /> : <Navigate to="/" />} />
             <Route path="/audit" element={canManage ? <Audit /> : <Navigate to="/" />} />

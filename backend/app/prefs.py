@@ -6,7 +6,7 @@ from .models import User
 DEFAULTS = {"theme": "system", "timezone": "", "date_format": "dmy", "time_format": "24h",
             "notify_access": True, "notify_files": True}
 # What each in-site notification kind belongs to. "security" is always delivered.
-CATEGORIES = {"access": "access", "request": "access", "security": "security"}
+CATEGORIES = {"access": "access", "request": "access", "security": "security", "privacy": "security"}
 
 
 def category_of(kind: str) -> str:

@@ -448,3 +448,7 @@ textarea{font-family:inherit;font-size:14px;line-height:1.5}
   .perms{max-width:none}
   .sfoot .row,.sfoot .btn{width:100%}
 }
+
+/* ---- Privacy notice ---- */
+.center-page{min-height:100vh;display:flex;align-items:flex-start;justify-content:center;padding:40px 16px;background:var(--bg)}
+.notice-card{width:100%;max-width:760px}

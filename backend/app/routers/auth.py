@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, Response
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from .. import audit, prefs
+from .. import audit, prefs, privacy
 from ..db import get_db
 from ..models import GroupManager, ProjectAccess, User, now
 from ..schemas import LoginIn, VerifyIn
@@ -20,7 +20,7 @@ def user_out(db: Session, u: User) -> dict:
     return {"id": u.id, "email": u.email, "name": u.name, "department": u.department,
             "system_role": u.system_role, "is_project_manager": is_pm,
             "avatar": u.avatar_updated_at.timestamp() if u.avatar_key and u.avatar_updated_at else None,
-            "prefs": prefs.display(u),
+            "prefs": prefs.display(u), "notice_needed": u.notice_version != privacy.NOTICE_VERSION,
             "group_ids": list(db.scalars(select(GroupManager.group_id).where(GroupManager.user_id == u.id)))}
 
 

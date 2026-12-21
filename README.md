@@ -178,3 +178,11 @@ Tests need an empty PostgreSQL database:
 cd backend
 TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:5432/datahub_test python -m pytest
 ```
+
+## Privacy (DPDP groundwork)
+
+- **Notice and consent:** everyone must accept the privacy notice (text in `backend/app/privacy.py`, version `NOTICE_VERSION`) after signing in; changing the version asks everyone again. Acceptances and withdrawals are stored in `consent_records`.
+- **My data:** Settings, Privacy and data: download everything held about you, request deletion (this also records a withdrawal of consent), send a complaint. Requests get a reference (`PR-…`) and a due date (`PRIVACY_RESPONSE_DAYS`, default 30).
+- **Administrators:** the Privacy requests page lists requests; "Erase data" removes a person's details but keeps their uploads under "Deleted user".
+- **Clean-up, daily:** read notifications after 90 days, all notifications after 180, accounts deactivated for 365 days are erased (`RETENTION_*` settings). Set `GRIEVANCE_EMAIL` to show a complaints address in the notice.
+- Have a lawyer review the notice wording before real data is stored.

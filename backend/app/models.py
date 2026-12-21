@@ -51,6 +51,10 @@ class User(Base):
     prev_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     password_changed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     sessions_valid_from: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # older sign-ins are refused
+    notice_version: Mapped[str | None] = mapped_column(String(20))  # privacy notice this person accepted
+    notice_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    deactivated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    erased_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     prefs: Mapped[dict] = mapped_column(JSONB, default=dict)  # theme, time zone, formats, notification choices
     locked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
@@ -353,3 +357,36 @@ class AuditLog(Base):
     detail: Mapped[str] = mapped_column(Text, default="")
     user: Mapped[User | None] = relationship()
     project: Mapped[Project | None] = relationship()
+
+
+class ConsentRecord(Base):
+    """Append-only record of notices accepted and consent withdrawn."""
+    __tablename__ = "consent_records"
+    id: Mapped[uuid.UUID] = pk()
+    user_id: Mapped[uuid.UUID] = fk("users.id", ondelete="CASCADE", index=True)
+    action: Mapped[str] = mapped_column(String(20))  # accepted | withdrawn
+    version: Mapped[str] = mapped_column(String(20))
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    __table_args__ = (CheckConstraint("action in ('accepted', 'withdrawn')", name="ck_consent_action"),)
+
+
+class DataRequest(Base):
+    """A person's request about their own data: erasure, or a grievance."""
+    __tablename__ = "data_requests"
+    id: Mapped[uuid.UUID] = pk()
+    ref: Mapped[str] = mapped_column(String(20), unique=True)
+    user_id: Mapped[uuid.UUID] = fk("users.id", ondelete="CASCADE", index=True)
+    kind: Mapped[str] = mapped_column(String(20))
+    subject: Mapped[str] = mapped_column(String(200))
+    body: Mapped[str] = mapped_column(String(2000), default="")
+    status: Mapped[str] = mapped_column(String(20), default="open")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    due_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    resolved_by: Mapped[uuid.UUID | None] = fk("users.id", nullable=True)
+    resolution: Mapped[str] = mapped_column(String(1000), default="")
+    user: Mapped[User] = relationship(foreign_keys=[user_id])
+    __table_args__ = (
+        CheckConstraint("kind in ('erasure', 'grievance')", name="ck_request_kind"),
+        CheckConstraint("status in ('open', 'resolved', 'declined')", name="ck_data_request_status"),
+    )

@@ -13,7 +13,7 @@ from . import audit
 from .config import get_settings
 from .db import SessionLocal
 from .models import File, User, now
-from .routers import access, admin, settings as settings_router, audit as audit_router, auth, contacts, duplicates, files, folders, model, notifications, projects, registers, sheets
+from .routers import access, admin, settings as settings_router, privacy as privacy_router, audit as audit_router, auth, contacts, duplicates, files, folders, model, notifications, projects, registers, sheets
 from .security import hash_password
 
 log = logging.getLogger("datahub")
@@ -59,6 +59,20 @@ async def _keep_registers_fresh():
             log.exception("register sync failed")
 
 
+async def _keep_tidy():
+    """Once a day: old notifications go, and accounts deactivated long ago are erased."""
+    from . import privacy
+    while True:
+        try:
+            def run():
+                with SessionLocal() as db:
+                    return privacy.clean_up(db)
+            await asyncio.to_thread(run)
+        except Exception:
+            log.exception("daily clean-up failed")
+        await asyncio.sleep(86400)
+
+
 async def _keep_sheets_fresh():
     """Linked Google Sheets are refreshed on a timer, and checked again when their content changed."""
     from . import sheetlink
@@ -80,7 +94,7 @@ async def lifespan(app: FastAPI):
         empty_old_trash()
     except Exception:  # e.g. migrations not applied yet
         log.exception("startup tasks failed")
-    tasks = [asyncio.create_task(_keep_registers_fresh()), asyncio.create_task(_keep_sheets_fresh())]
+    tasks = [asyncio.create_task(_keep_registers_fresh()), asyncio.create_task(_keep_sheets_fresh()), asyncio.create_task(_keep_tidy())]
     yield
     for task in tasks:
         task.cancel()
@@ -119,7 +133,7 @@ def public_config():
 
 
 for r in (auth.router, admin.router, projects.router, access.router, files.router, folders.router,
-          duplicates.router, contacts.router, model.router, notifications.router, registers.router, sheets.router, audit_router.router, settings_router.router):
+          duplicates.router, contacts.router, model.router, notifications.router, registers.router, sheets.router, audit_router.router, settings_router.router, privacy_router.router):
     app.include_router(r)
 
 # The built website (frontend/dist) is served by the same service.
