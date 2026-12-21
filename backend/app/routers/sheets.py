@@ -1,0 +1,197 @@
+"""Linked Google Sheets: link one into a project, read the copy, edit cells, add rows."""
+import uuid
+
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from .. import audit, sheetlink
+from .. import permissions as perm
+from ..clientmodel import service_account_email, sheet_id_from
+from ..db import get_db
+from ..models import File, FileVersion, SheetLink, User, now
+from ..processing import process_file
+from ..registers import RegisterError
+from ..security import current_user
+from .files import _folder_in, _get_file, _set_tags, file_out
+
+router = APIRouter(prefix="/api", tags=["sheets"])
+
+
+class LinkIn(BaseModel):
+    url: str = Field(max_length=500)
+    folder_id: uuid.UUID | None = None
+    tags: str = ""
+
+
+class CellIn(BaseModel):
+    tab: str
+    row: int = Field(ge=0, lt=sheetlink.MAX_ROWS)
+    col: int = Field(ge=0, lt=sheetlink.MAX_COLS)
+    expected: str          # what the person saw in the cell when they started typing
+    value: str
+
+
+class RowIn(BaseModel):
+    tab: str
+    values: list[str] = Field(max_length=sheetlink.MAX_COLS)
+
+
+def _short(text: str) -> str:
+    return text if len(text) <= 80 else text[:77] + "…"
+
+
+def _may_edit(db: Session, user: User, f: File) -> bool:
+    """Anyone with access to the project may edit a linked sheet, View access included."""
+    return perm.level(db, user, f.project) >= perm.MEMBER and not f.project.archived and f.deleted_at is None
+
+
+def _link(db: Session, user: User, file_id: uuid.UUID, *, to_edit: bool = False) -> tuple[File, SheetLink]:
+    f = _get_file(db, user, file_id)
+    if f.link is None:
+        raise HTTPException(404, "This file is not a linked Google Sheet")
+    if to_edit and not _may_edit(db, user, f):
+        raise perm.forbidden("This project is archived")
+    return f, f.link
+
+
+def _out(db: Session, user: User, f: File, link: SheetLink) -> dict:
+    return {"title": link.title, "url": link.sheet_url, "rev": link.rev, "synced_at": link.synced_at,
+            "error": link.last_error, "tabs": (link.data or {}).get("tabs", []), "can_edit": _may_edit(db, user, f)}
+
+
+@router.post("/projects/{project_id}/sheets", status_code=201)
+def link_sheet(project_id: uuid.UUID, body: LinkIn, background: BackgroundTasks,
+               user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """Adds a Google Sheet to the project. The sheet stays in Google; DataHub keeps a copy of it."""
+    project = perm.get_project(db, user, project_id)
+    if not perm.can_upload(db, user, project):
+        audit.log(db, user, "Refused: link a sheet", project_id=project.id)
+        db.commit()
+        raise perm.forbidden("You have view-only access to this project")
+    if project.archived:
+        raise HTTPException(409, "This project is archived")
+    sheet_id = sheet_id_from(body.url)
+    there = db.scalar(select(File).join(SheetLink, SheetLink.file_id == File.id).where(
+        File.project_id == project.id, SheetLink.sheet_id == sheet_id, File.deleted_at.is_(None)))
+    if there is not None:
+        raise HTTPException(409, {"kind": "identical", "existing_file_id": str(there.id),
+                                  "message": f"This sheet is already linked in the project as “{there.name}”."})
+    try:
+        title, tabs = sheetlink.make_client(sheet_id).read()
+        tabs = sheetlink._tidy(tabs)
+    except (sheetlink.SheetError, RegisterError) as exc:
+        raise HTTPException(400, str(exc))
+    file_id = uuid.uuid4()
+    key = f"projects/{project.id}/{file_id}/v1"
+    name = (title.strip() or "Google Sheet").replace("/", "-")[:290] + ".xlsx"
+    f = File(id=file_id, project_id=project.id, name=name, file_type="spreadsheet", mime_type=sheetlink.XLSX,
+             size_bytes=0, checksum="", storage_key=key, uploaded_by=user.id,
+             folder_id=_folder_in(db, project.id, body.folder_id))
+    link = SheetLink(file_id=file_id, sheet_id=sheet_id, title=title[:300], rev=0, processed_rev=0,
+                     sheet_url=f"https://docs.google.com/spreadsheets/d/{sheet_id}/edit", synced_at=now())
+    f.versions = [FileVersion(file_id=file_id, version_no=1, storage_key=key, size_bytes=0, checksum="",
+                              uploaded_by=user.id)]
+    f.link = link
+    sheetlink.store(link, f, tabs)
+    link.processed_rev = link.rev        # the first check runs right now, below
+    db.add(f)
+    _set_tags(db, f, body.tags.split(","))
+    audit.log(db, user, "Google Sheet linked", project_id=project.id, file_id=f.id, detail=name)
+    db.commit()
+    background.add_task(process_file, f.id)
+    return file_out(f, can_edit=True)
+
+
+@router.get("/files/{file_id}/sheet")
+def read_sheet(file_id: uuid.UUID, fresh: bool = False, user: User = Depends(current_user),
+               db: Session = Depends(get_db)):
+    """The copy. With `fresh`, it is first brought up to date from Google if it is more than a few seconds old."""
+    f, link = _link(db, user, file_id)
+    if fresh:
+        sheetlink.refresh_if_stale(db, f.id)
+        db.refresh(link)
+    return _out(db, user, f, link)
+
+
+@router.post("/files/{file_id}/sheet/refresh")
+def refresh_sheet(file_id: uuid.UUID, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    f, link = _link(db, user, file_id)
+    sheetlink.refresh_if_stale(db, f.id, force=True)
+    db.refresh(link)
+    return _out(db, user, f, link)
+
+
+@router.post("/files/{file_id}/sheet/cells")
+def edit_cell(file_id: uuid.UUID, body: CellIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """Changes one cell, in Google first and then in the copy.
+    Refused with 409 when the cell no longer holds what the person was looking at."""
+    f, _ = _link(db, user, file_id, to_edit=True)
+    try:
+        value = sheetlink.check_value(body.value)
+    except sheetlink.SheetError as exc:
+        raise HTTPException(400, str(exc))
+    link = sheetlink.lock(db, f.id, wait=True)       # one edit at a time per sheet
+    tab = next((t for t in link.data.get("tabs", []) if t["title"] == body.tab), None)
+    if tab is None or body.row >= len(tab["rows"]) or body.col >= len(tab["rows"][body.row]):
+        raise HTTPException(409, {"kind": "moved", "message": "The sheet has changed shape. Refresh and try again."})
+    try:
+        client = sheetlink.make_client(link.sheet_id)
+        current, is_formula = client.cell(body.tab, body.row, body.col)
+        if is_formula:
+            raise HTTPException(409, {"kind": "formula", "current": current,
+                                      "message": "This cell holds a formula. Edit it in Google Sheets."})
+        if current != body.expected:
+            _put(link, f, body, current)
+            db.commit()
+            raise HTTPException(409, {"kind": "changed", "current": current,
+                                      "message": "Someone changed this cell while you were editing it."})
+        if current == value:
+            return {"rev": link.rev, "value": current}
+        client.set_cell(body.tab, body.row, body.col, value)
+        shown, _ = client.cell(body.tab, body.row, body.col)   # as Google now shows it (e.g. 1000 -> 1,000)
+    except (sheetlink.SheetError, RegisterError) as exc:
+        raise HTTPException(502, str(exc))
+    _put(link, f, body, shown)
+    audit.log(db, user, "Sheet cell edited", project_id=f.project_id, file_id=f.id,
+              detail=f"{f.name} · {body.tab}!{sheetlink.a1(body.row, body.col)}: “{_short(current)}” → “{_short(shown)}”")
+    db.commit()
+    return {"rev": link.rev, "value": shown}
+
+
+def _put(link: SheetLink, f: File, body: CellIn, value: str) -> None:
+    tabs = [dict(t, rows=[list(r) for r in t["rows"]]) for t in link.data["tabs"]]
+    next(t for t in tabs if t["title"] == body.tab)["rows"][body.row][body.col] = value
+    sheetlink.store(link, f, tabs)
+
+
+@router.post("/files/{file_id}/sheet/rows", status_code=201)
+def add_row(file_id: uuid.UUID, body: RowIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """Adds a row at the bottom of a tab."""
+    f, _ = _link(db, user, file_id, to_edit=True)
+    try:
+        values = [sheetlink.check_value(v) for v in body.values]
+    except sheetlink.SheetError as exc:
+        raise HTTPException(400, str(exc))
+    if not any(values):
+        raise HTTPException(400, "The row is empty")
+    link = sheetlink.lock(db, f.id, wait=True)
+    if all(t["title"] != body.tab for t in link.data.get("tabs", [])):
+        raise HTTPException(409, {"kind": "moved", "message": "That tab is no longer in the sheet. Refresh and try again."})
+    try:
+        client = sheetlink.make_client(link.sheet_id)
+        client.append(body.tab, values)
+    except (sheetlink.SheetError, RegisterError) as exc:
+        raise HTTPException(502, str(exc))
+    sheetlink.refresh(db, link, client)
+    audit.log(db, user, "Sheet row added", project_id=f.project_id, file_id=f.id,
+              detail=f"{f.name} · {body.tab}: {_short(' · '.join(v for v in values if v))}")
+    db.commit()
+    return _out(db, user, f, link)
+
+
+@router.get("/sheets/info")
+def info(user: User = Depends(current_user)):
+    """What a person needs to know to link a sheet: the account to share it with."""
+    return {"service_account_email": service_account_email()}

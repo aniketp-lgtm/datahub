@@ -60,6 +60,15 @@ until the move to production hosting.
   and file they were found in, and has search, filters and sorting. Contacts belong to their file:
   a new version replaces them, the trash hides them, and deleting the file for good deletes them.
 
+- **Linked Google Sheets.** A Google Sheet can be added to a project by its link. The sheet stays
+  in Google, which holds the master copy; DataHub keeps a copy that is refreshed every few seconds
+  while someone has it open and every minute otherwise, and runs search, duplicate checks, the model
+  check and contacts on it. Anyone with access to the project can edit cells and add rows from
+  DataHub: the change is written to Google first. Each edit carries the value the person was looking
+  at, and is refused if the cell has changed since, so nobody overwrites anyone silently. Edits to
+  one sheet are taken one at a time with a single short lock, so there is nothing to deadlock.
+  Formula cells are read-only here. The sheet must be shared with the service account as an Editor.
+
 Not built: virus scan and audio transcription (need a paid worker) and email sending (the
 administrator is shown the confirmation link instead, unless SMTP is configured). Notifications are
 in-site only.

@@ -137,6 +137,7 @@ class File(Base):
     uploader: Mapped[User] = relationship(foreign_keys=[uploaded_by])
     tags: Mapped[list["Tag"]] = relationship(secondary="file_tags", order_by="Tag.name")
     versions: Mapped[list["FileVersion"]] = relationship(order_by="FileVersion.version_no", cascade="all, delete-orphan")
+    link: Mapped["SheetLink | None"] = relationship(back_populates="file", uselist=False, cascade="all, delete-orphan")
     __table_args__ = (
         CheckConstraint(in_list("file_type", FILE_TYPES), name="ck_files_type"),
         CheckConstraint(in_list("status", FILE_STATUSES), name="ck_files_status"),
@@ -183,6 +184,24 @@ class FileRow(Base):
     header_hash: Mapped[str] = mapped_column(String(32))
     row_hash: Mapped[str] = mapped_column(String(32))
     __table_args__ = (Index("ix_file_rows_row", "header_hash", "row_hash"),)
+
+
+class SheetLink(Base):
+    """A Google Sheet linked into a project. Google holds the master copy; `data` is DataHub's copy of it.
+    Editing one sheet locks this one row for a moment, which is what keeps simultaneous edits in order."""
+    __tablename__ = "sheet_links"
+    file_id: Mapped[uuid.UUID] = fk("files.id", primary_key=True, ondelete="CASCADE")
+    sheet_id: Mapped[str] = mapped_column(String(200), index=True)
+    sheet_url: Mapped[str] = mapped_column(String(500))
+    title: Mapped[str] = mapped_column(String(300), default="")
+    data = mapped_column(JSONB, default=dict)                        # {"tabs": [{title, rows, formulas}]}
+    content_hash: Mapped[str] = mapped_column(String(64), default="")
+    rev: Mapped[int] = mapped_column(Integer, default=0)             # goes up each time the content changes
+    processed_rev: Mapped[int] = mapped_column(Integer, default=0)   # the rev the checks last ran on
+    changed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_error: Mapped[str] = mapped_column(String(500), default="")
+    file: Mapped[File] = relationship(back_populates="link")
 
 
 class Contact(Base):

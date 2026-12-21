@@ -1,0 +1,222 @@
+"""Linked Google Sheets: a sheet that stays in Google, with a copy kept in DataHub.
+
+Google is the master copy. The copy here is refreshed on a timer and before every edit; an edit made
+in DataHub is written to Google first and only then to the copy, so the copy never holds anything
+Google does not.
+
+Several people at once:
+  * Every edit is one cell and carries the value the person was looking at. If the cell holds
+    something else by then (changed here or in Google), the edit is refused and the new value is
+    returned. Edits to different cells never affect each other.
+  * Edits to one sheet are handled one at a time by taking a lock on that sheet's single row in the
+    database for the second or so an edit takes. Only one lock is ever held at a time, so two edits
+    can never wait on each other in a circle: there is nothing to deadlock.
+  * Refreshing never waits for that lock: if an edit or another refresh is in progress it is skipped.
+"""
+import hashlib
+import io
+import json
+import logging
+import uuid
+from datetime import timedelta
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from .config import get_settings
+from .db import SessionLocal
+from .models import File, SheetLink, now
+from .registers import GoogleSheets, RegisterError
+from .storage import get_storage
+
+log = logging.getLogger("datahub.sheetlink")
+MAX_ROWS, MAX_COLS, MAX_CELLS = 20_000, 200, 300_000
+FRESH_SECONDS = 8          # a copy younger than this is not fetched again
+QUIET_SECONDS = 30         # the checks (search, duplicates, model, contacts) run once edits pause this long
+XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+
+class SheetError(Exception):
+    pass
+
+
+def a1(row: int, col: int) -> str:
+    letters, n = "", col + 1
+    while n:
+        n, rem = divmod(n - 1, 26)
+        letters = chr(65 + rem) + letters
+    return f"{letters}{row + 1}"
+
+
+def _ref(tab: str, cell: str = "") -> str:
+    return "'" + tab.replace("'", "''") + "'" + (f"!{cell}" if cell else "")
+
+
+class SheetClient(GoogleSheets):
+    """The Google Sheets API calls a linked sheet needs."""
+
+    def _values(self, ranges: list[str], render: str) -> list[list[list]]:
+        got = self._call("GET", "/values:batchGet", params={"ranges": ranges, "valueRenderOption": render})
+        return [r.get("values", []) for r in got.get("valueRanges", [])]
+
+    def read(self) -> tuple[str, list[dict]]:
+        """The whole sheet: title, and per tab the values as shown plus which cells hold formulas."""
+        meta = self._call("GET", "", params={"fields": "properties.title,sheets.properties(title,sheetId)"})
+        names = [s["properties"]["title"] for s in meta["sheets"]]
+        shown = self._values([_ref(n) for n in names], "FORMATTED_VALUE")
+        typed = self._values([_ref(n) for n in names], "FORMULA")
+        tabs = []
+        for name, values, raw in zip(names, shown, typed):
+            formulas = [[r, c] for r, row in enumerate(raw) for c, v in enumerate(row)
+                        if isinstance(v, str) and v.startswith("=")]
+            tabs.append({"title": name, "rows": values, "formulas": formulas})
+        return meta["properties"]["title"], tabs
+
+    def cell(self, tab: str, row: int, col: int) -> tuple[str, bool]:
+        """One cell as it is in Google right now: (value as shown, holds a formula)."""
+        ref = _ref(tab, a1(row, col))
+        shown = self._values([ref], "FORMATTED_VALUE")[0]
+        typed = self._values([ref], "FORMULA")[0]
+        raw = typed[0][0] if typed and typed[0] else ""
+        return (str(shown[0][0]) if shown and shown[0] else ""), isinstance(raw, str) and raw.startswith("=")
+
+    def set_cell(self, tab: str, row: int, col: int, value: str) -> None:
+        self._call("PUT", f"/values/{_ref(tab, a1(row, col))}", params={"valueInputOption": "USER_ENTERED"},
+                   json={"values": [[value]]})
+
+    def append(self, tab: str, values: list[str]) -> None:
+        # Google adds the row itself, so two people adding at once get two rows, never one over the other.
+        self._call("POST", f"/values/{_ref(tab)}:append",
+                   params={"valueInputOption": "USER_ENTERED", "insertDataOption": "INSERT_ROWS"},
+                   json={"values": [values]})
+
+
+def make_client(sheet_id: str):
+    try:
+        return SheetClient(sheet_id)
+    except RegisterError as exc:
+        raise SheetError(str(exc))
+
+
+def check_value(value: str) -> str:
+    """What may be typed into a cell from DataHub: plain values, never formulas."""
+    value = value.strip()
+    if len(value) > 5000:
+        raise SheetError("That is too long for one cell (5,000 characters at most).")
+    if value.startswith("=") or (value.startswith("+") and not value[1:].replace(".", "", 1).isdigit()):
+        raise SheetError("Formulas cannot be entered from DataHub. Open the sheet in Google Sheets to edit formulas.")
+    return value
+
+
+def _tidy(tabs: list[dict]) -> list[dict]:
+    """Every row of a tab the same width, text only, within the size limits."""
+    out, cells = [], 0
+    for t in tabs:
+        rows = [[("" if v is None else str(v)) for v in row[:MAX_COLS]] for row in t["rows"][:MAX_ROWS]]
+        width = max((len(r) for r in rows), default=0)
+        rows = [r + [""] * (width - len(r)) for r in rows]
+        cells += width * len(rows)
+        if cells > MAX_CELLS:
+            raise SheetError("This sheet is too large to keep a copy of (more than 300,000 cells).")
+        formulas = [[r, c] for r, c in t.get("formulas", []) if r < len(rows) and c < width]
+        out.append({"title": t["title"], "rows": rows, "formulas": formulas})
+    return out
+
+
+def _hash(tabs: list[dict]) -> str:
+    return hashlib.sha256(json.dumps(tabs, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
+def snapshot(tabs: list[dict]) -> bytes:
+    """The copy as an .xlsx file: what search, preview, downloads and the checks read."""
+    from openpyxl import Workbook
+    wb = Workbook(write_only=True)
+    for i, t in enumerate(tabs or [{"title": "Sheet1", "rows": []}]):
+        ws = wb.create_sheet(title=(t["title"] or f"Sheet{i + 1}")[:31].translate({ord(c): "_" for c in "[]:*?/\\"}))
+        for row in t["rows"]:
+            ws.append(row)
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+def store(link: SheetLink, f: File, tabs: list[dict]) -> bool:
+    """Saves new content into the copy. Returns False when nothing changed."""
+    digest = _hash(tabs)
+    if digest == link.content_hash:
+        return False
+    data = snapshot(tabs)
+    get_storage().put(f.storage_key, io.BytesIO(data))
+    link.data, link.content_hash, link.rev, link.changed_at = {"tabs": tabs}, digest, link.rev + 1, now()
+    f.size_bytes, f.updated_at = len(data), now()
+    # Not the content's own checksum: a linked sheet is never "the identical file" of an upload.
+    f.checksum = hashlib.sha256(f"gsheet:{link.sheet_id}:{digest}".encode()).hexdigest()
+    for v in f.versions:
+        v.size_bytes, v.checksum = f.size_bytes, f.checksum
+    return True
+
+
+def refresh(db: Session, link: SheetLink, client=None) -> bool:
+    """Fetches the sheet from Google into the copy. The caller holds the lock on `link`."""
+    try:
+        title, tabs = (client or make_client(link.sheet_id)).read()
+        changed = store(link, link.file, _tidy(tabs))
+        link.title, link.last_error = title[:300], ""
+    except (SheetError, RegisterError) as exc:
+        link.last_error, changed = str(exc)[:500], False
+    link.synced_at = now()
+    return changed
+
+
+def lock(db: Session, file_id: uuid.UUID, wait: bool) -> SheetLink | None:
+    """The one lock an operation on a sheet takes. `wait=False` gives None when it is busy."""
+    q = select(SheetLink).where(SheetLink.file_id == file_id)
+    return db.scalar(q.with_for_update(skip_locked=not wait))
+
+
+def refresh_if_stale(db: Session, file_id: uuid.UUID, force: bool = False) -> None:
+    link = lock(db, file_id, wait=False)
+    if link is None:                       # someone is editing or refreshing right now
+        return
+    if force or link.synced_at is None or now() - link.synced_at > timedelta(seconds=FRESH_SECONDS):
+        refresh(db, link)
+    db.commit()
+
+
+def process_due(file_id: uuid.UUID, at_once: bool = False) -> bool:
+    """Runs search indexing, duplicate checks, the model check and contacts on the copy,
+    once its content has changed and has then stayed still for a moment."""
+    from .processing import process_file
+    with SessionLocal() as db:
+        link = db.get(SheetLink, file_id)
+        if link is None or link.file.deleted_at is not None or link.processed_rev == link.rev:
+            return False
+        if not at_once and now() - link.changed_at < timedelta(seconds=QUIET_SECONDS):
+            return False
+        rev = link.rev
+    process_file(file_id, resync=True)
+    with SessionLocal() as db:
+        link = db.get(SheetLink, file_id)
+        if link is not None:
+            link.processed_rev = rev
+            db.commit()
+    return True
+
+
+def sync_all(at_once: bool = False) -> None:
+    """The timer: every linked sheet is refreshed, then checked again if it changed."""
+    with SessionLocal() as db:
+        ids = list(db.scalars(select(SheetLink.file_id).join(File, File.id == SheetLink.file_id)
+                              .where(File.deleted_at.is_(None))))
+    if not get_settings().google_service_account_json and make_client is _real_make_client:
+        return
+    for file_id in ids:
+        try:
+            with SessionLocal() as db:
+                refresh_if_stale(db, file_id)
+            process_due(file_id, at_once)
+        except Exception:
+            log.exception("sheet sync failed for %s", file_id)
+
+
+_real_make_client = make_client

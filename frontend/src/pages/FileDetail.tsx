@@ -4,6 +4,7 @@ import { api, day, FileRow, Finding, Folder, size, TYPE_LABEL, when } from "../a
 import FindingCard from "../Finding";
 import MappingPanel from "../Mapping";
 import Preview from "../Preview";
+import SheetEditor from "../SheetEditor";
 import { Status, TypeTag, useApp, useLoad } from "../ctx";
 
 type Detail = FileRow & { versions: { version_no: number; size_bytes: number; uploaded_at: string; uploader: string }[]; text_preview: string | null; duplicates: Finding[] };
@@ -58,12 +59,13 @@ export default function FileDetail() {
           <h1 style={{ overflowWrap: "anywhere" }}>{d.name}</h1>
           {d.status === "processing" && <span className="pill warn">Processing</span>}
           {d.status === "rejected" && <span className="pill bad">Rejected</span>}
+          {d.linked && <span className="pill">Google Sheet</span>}
           {trashed && <span className="pill bad">In trash</span>}
         </div>
         <div className="row">
-          {!trashed && <button className="btn pri" disabled={d.status !== "ready"} onClick={() => download()}>Download</button>}
+          {!trashed && <button className="btn pri" disabled={d.status !== "ready"} onClick={() => download()}>{d.linked ? "Download a copy" : "Download"}</button>}
           {!trashed && d.can_edit && <button className="btn" onClick={() => { setName(d.name); setTags(d.tags.join(", ")); setEditing(!editing); }}>Rename or tag</button>}
-          {!trashed && d.can_edit && <><input ref={input} type="file" hidden onChange={(e) => e.target.files?.[0] && newVersion(e.target.files[0])} /><button className="btn" onClick={() => input.current?.click()}>Upload new version</button></>}
+          {!trashed && d.can_edit && !d.linked && <><input ref={input} type="file" hidden onChange={(e) => e.target.files?.[0] && newVersion(e.target.files[0])} /><button className="btn" onClick={() => input.current?.click()}>Upload new version</button></>}
           {!trashed && d.can_edit && <button className="btn danger" onClick={async () => (await confirm("It can be restored from the trash for 30 days.", { title: `Move “${d.name}” to the trash?`, action: "Move to trash", danger: true })) && act(() => api(`/files/${d.id}`, { method: "DELETE" }), "Moved to trash", () => navigate(`/projects/${d.project.id}`))}>Move to trash</button>}
           {trashed && d.can_edit && <button className="btn pri" onClick={() => act(() => api(`/files/${d.id}/restore`, { method: "POST" }), "Restored")}>Restore</button>}
         </div>
@@ -86,7 +88,7 @@ export default function FileDetail() {
       <div className="split">
         <div className="wide stack">
           {d.status === "ready" && !trashed
-            ? <Preview key={`${d.id}-${d.current_version}`} fileId={d.id} name={d.name} />
+            ? (d.linked ? <SheetEditor fileId={d.id} /> : <Preview key={`${d.id}-${d.current_version}`} fileId={d.id} name={d.name} />)
             : <div className="card empty">{d.status === "processing" ? "Still processing…" : trashed ? "Restore the file to preview it." : "No preview."}</div>}
           {d.file_type === "audio" && <div className="small">Audio transcription is not switched on yet, so this file is found by name and tags only.</div>}
           {d.extraction_failed && d.file_type !== "audio" && <div className="small">The text of this file could not be read, so it is found by name and tags only.</div>}

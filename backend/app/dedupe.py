@@ -153,6 +153,24 @@ def check_rows(db: Session, f: File, data: bytes) -> None:
             _add(db, f, "row_conflict", other.id, count, distinct, examples)
 
 
+def drop_decided(db: Session, f: File) -> int:
+    """After a re-check of a file whose content keeps changing (a linked Google Sheet): a finding a
+    person already answered with "keep" is not raised again."""
+    def pair(d):
+        return d.kind, frozenset((d.file_id, d.other_file_id))
+
+    mine = or_(DuplicateFinding.file_id == f.id, DuplicateFinding.other_file_id == f.id)
+    kept = {pair(d) for d in db.scalars(select(DuplicateFinding).where(mine, DuplicateFinding.status == "kept"))}
+    dropped = 0
+    for d in db.scalars(select(DuplicateFinding).where(DuplicateFinding.file_id == f.id,
+                                                       DuplicateFinding.status == "open")):
+        if pair(d) in kept:
+            db.delete(d)
+            dropped += 1
+    db.flush()
+    return dropped
+
+
 def check_file(db: Session, f: File, data: bytes | None) -> int:
     """Runs every check that applies to the file. Returns the number of open findings."""
     clear(db, f.id)

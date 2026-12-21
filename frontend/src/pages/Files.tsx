@@ -117,6 +117,20 @@ export default function Files() {
   const deleteFolder = async () => {
     if (await confirm("Only an empty folder can be deleted.", { title: `Delete the folder “${current!.name}”?`, action: "Delete folder", danger: true })) folderAct(() => api(`/folders/${current!.id}`, { method: "DELETE" }), "Folder deleted", () => go(current!.parent_id));
   };
+  const linkSheet = async () => {
+    const info = await api<{ service_account_email: string | null }>("/sheets/info").catch(() => null);
+    const share = info?.service_account_email ? `Link to the sheet. First share it with ${info.service_account_email} as an Editor` : "Link to the sheet";
+    const url = await ask("Link a Google Sheet", "", { label: share, action: "Link sheet" });
+    if (!url?.trim()) return;
+    setBusy("Linking the sheet…");
+    try {
+      const f = await api(`/projects/${projectId}/sheets`, { method: "POST", json: { url, folder_id: folderId, tags } });
+      toast(`${f.name} linked. It stays in Google; DataHub keeps a copy up to date.`);
+      setTags("");
+    } catch (err: any) { toast(err.message); }
+    setBusy("");
+    refresh();
+  };
   const onDrop = (e: DragEvent) => { e.preventDefault(); setOver(false); if (e.dataTransfer.files.length) upload(e.dataTransfer.files); };
   const download = async (file: FileRow) => {
     try {
@@ -151,6 +165,7 @@ export default function Files() {
           <div className="row">
             <input type="text" aria-label="Tags for the upload" placeholder="Tags, comma separated" value={tags} onChange={(e) => setTags(e.target.value)} />
             <input ref={input} type="file" multiple hidden onChange={(e: ChangeEvent<HTMLInputElement>) => e.target.files && upload(e.target.files)} />
+            <button className="btn" disabled={!!busy} onClick={linkSheet}>Link a Google Sheet</button>
             <button className="btn pri" disabled={!!busy} onClick={() => input.current?.click()}>Choose files</button>
           </div>
         </div>
@@ -255,6 +270,7 @@ export default function Files() {
                         <TypeTag type={file.file_type} />
                         <div style={{ minWidth: 0 }}>
                           <Link className="linkish" to={`/files/${file.id}`}>{file.name}</Link>
+                          {file.linked && <> <span className="pill">Google Sheet</span></>}
                           {file.status === "processing" && <> <span className="pill warn">Processing</span></>}
                           {file.status === "rejected" && <> <span className="pill bad">Rejected</span></>}
                           {file.current_version > 1 && <span className="small"> · v{file.current_version}</span>}

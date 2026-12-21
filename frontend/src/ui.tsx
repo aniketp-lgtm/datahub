@@ -84,7 +84,7 @@ export function Dialog({ req }: { req: DialogRequest }) {
         <h2 id="dlg-title">{req.title}</h2>
         {req.kind === "confirm"
           ? req.message && <div className="body">{req.message}</div>
-          : <label className="field">{req.label}<input type="text" autoFocus maxLength={200} value={value} onChange={(e) => setValue(e.target.value)} /></label>}
+          : <label className="field">{req.label}<input type="text" autoFocus maxLength={500} value={value} onChange={(e) => setValue(e.target.value)} /></label>}
         <div className="actions">
           <button type="button" className="btn" onClick={() => finish(false)}>Cancel</button>
           <button className={"btn " + (req.kind === "confirm" && req.danger ? "danger solid" : "pri")} autoFocus={req.kind === "confirm"} disabled={req.kind === "ask" && !value.trim()}>{req.action}</button>

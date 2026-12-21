@@ -13,7 +13,7 @@ from . import audit
 from .config import get_settings
 from .db import SessionLocal
 from .models import File, User, now
-from .routers import access, admin, audit as audit_router, auth, contacts, duplicates, files, folders, model, notifications, projects, registers
+from .routers import access, admin, audit as audit_router, auth, contacts, duplicates, files, folders, model, notifications, projects, registers, sheets
 from .security import hash_password
 
 log = logging.getLogger("datahub")
@@ -59,6 +59,17 @@ async def _keep_registers_fresh():
             log.exception("register sync failed")
 
 
+async def _keep_sheets_fresh():
+    """Linked Google Sheets are refreshed on a timer, and checked again when their content changed."""
+    from . import sheetlink
+    while True:
+        await asyncio.sleep(get_settings().sheet_sync_seconds)
+        try:
+            await asyncio.to_thread(sheetlink.sync_all)
+        except Exception:
+            log.exception("sheet sync failed")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     s = get_settings()
@@ -69,9 +80,10 @@ async def lifespan(app: FastAPI):
         empty_old_trash()
     except Exception:  # e.g. migrations not applied yet
         log.exception("startup tasks failed")
-    task = asyncio.create_task(_keep_registers_fresh())
+    tasks = [asyncio.create_task(_keep_registers_fresh()), asyncio.create_task(_keep_sheets_fresh())]
     yield
-    task.cancel()
+    for task in tasks:
+        task.cancel()
 
 
 app = FastAPI(title="DataHub", lifespan=lifespan, docs_url="/api/docs", openapi_url="/api/openapi.json")
@@ -107,7 +119,7 @@ def public_config():
 
 
 for r in (auth.router, admin.router, projects.router, access.router, files.router, folders.router,
-          duplicates.router, contacts.router, model.router, notifications.router, registers.router, audit_router.router):
+          duplicates.router, contacts.router, model.router, notifications.router, registers.router, sheets.router, audit_router.router):
     app.include_router(r)
 
 # The built website (frontend/dist) is served by the same service.

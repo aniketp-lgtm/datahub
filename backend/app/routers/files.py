@@ -34,7 +34,7 @@ def file_out(f: File, *, can_edit: bool = False) -> dict:
             "current_version": f.current_version, "uploaded_at": f.uploaded_at, "updated_at": f.updated_at,
             "deleted_at": f.deleted_at, "uploader": {"id": f.uploader.id, "name": f.uploader.name},
             "project": {"id": f.project_id, "name": f.project.name}, "tags": [t.name for t in f.tags],
-            "folder_id": f.folder_id,
+            "folder_id": f.folder_id, "linked": f.link is not None,
             "can_edit": can_edit}
 
 
@@ -167,6 +167,8 @@ def upload_version(file_id: uuid.UUID, background: BackgroundTasks, file: Upload
     if not _can_edit(db, user, f):
         raise perm.forbidden()
     name = (file.filename or "").replace("\\", "/").split("/")[-1]
+    if f.link is not None:
+        raise HTTPException(409, "This is a linked Google Sheet: it is updated from Google, not by uploading versions")
     if file_type_for(name) != f.file_type:
         raise HTTPException(415, "A new version must be the same kind of file")
     tmp, size, checksum = _spool(file)

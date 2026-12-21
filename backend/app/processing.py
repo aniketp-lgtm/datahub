@@ -16,13 +16,17 @@ from .storage import get_storage
 log = logging.getLogger("datahub.processing")
 
 
-def process_file(file_id: uuid.UUID) -> None:
+def process_file(file_id: uuid.UUID, resync: bool = False) -> None:
+    """`resync`: the copy of a linked Google Sheet changed. The same checks run again, without
+    repeating log lines and notifications each time."""
     with SessionLocal() as db:
         f = db.get(File, file_id)
         if f is None or f.deleted_at is not None:
             return
         # 1. Virus scan. Not available on the free test setup.
-        if get_settings().test_mode:
+        if resync:
+            pass
+        elif get_settings().test_mode:
             audit.log(db, None, "Virus scan skipped (test mode)", project_id=f.project_id, file_id=f.id, detail=f.name)
         else:
             f.status, f.status_note = "rejected", "No virus scanner is configured"
@@ -48,6 +52,9 @@ def process_file(file_id: uuid.UUID) -> None:
         # 4. Duplicate checks: findings are recorded for a person to decide; nothing is removed.
         try:
             found = dedupe.check_file(db, f, None if f.extraction_failed else data)
+            if resync:
+                dedupe.drop_decided(db, f)
+                found = 0  # no log line or notification at every change; the Duplicates page shows them
             if found:
                 audit.log(db, None, "Possible duplicates found", project_id=f.project_id, file_id=f.id,
                           detail=f"{f.name}: {found} to review")
@@ -63,7 +70,7 @@ def process_file(file_id: uuid.UUID) -> None:
             clientmodel.map_file(db, f, None if f.extraction_failed else data)
             db.flush()
             mapping = db.get(FileMapping, f.id)
-            if mapping is not None and mapping.unmapped:
+            if mapping is not None and mapping.unmapped and not resync:
                 notify.send(db, notify.deciders(db, f.project), "mapping", f"Columns to match: {f.name}",
                             f"{mapping.unmapped} column(s) match no variable of the model in {f.project.name}.",
                             f"/files/{f.id}")
@@ -74,7 +81,7 @@ def process_file(file_id: uuid.UUID) -> None:
         # 6. Common contacts: a sheet with a name and an email or phone column is read as a contact list.
         try:
             n = contacts.extract(db, f, None if f.extraction_failed else data)
-            if n:
+            if n and not resync:
                 audit.log(db, None, "Contacts read", project_id=f.project_id, file_id=f.id, detail=f"{f.name}: {n}")
             db.commit()
         except Exception:
