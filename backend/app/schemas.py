@@ -93,6 +93,7 @@ class ProfileIn(BaseModel):
     name: str = Field(min_length=1, max_length=200)
     job_title: str = Field(default="", max_length=200)
     phone: str = Field(default="", max_length=40, pattern=r"^[0-9+()\-.\s]*$")
+    department: str | None = Field(default=None, max_length=200)  # administrators only
 
 
 class PreferencesIn(BaseModel):

@@ -75,14 +75,15 @@ export default function Settings() {
 function ProfileSection({ data, reload }: Section) {
   const { toast, refreshMe } = useApp();
   const p = data.profile;
-  const [form, setForm] = useState({ name: p.name, job_title: p.job_title, phone: p.phone });
+  const [form, setForm] = useState({ name: p.name, job_title: p.job_title, phone: p.phone, department: p.department });
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
   const [pic, setPic] = useState<{ file: File; url: string } | null>(null);
   const [picError, setPicError] = useState("");
   const [picBusy, setPicBusy] = useState(false);
   const input = useRef<HTMLInputElement>(null);
-  const dirty = form.name !== p.name || form.job_title !== p.job_title || form.phone !== p.phone || !!pic;
+  const isAdmin = p.system_role === "admin";
+  const dirty = form.name !== p.name || form.job_title !== p.job_title || form.phone !== p.phone || form.department !== p.department || !!pic;
   useUnsavedGuard(dirty);
   useEffect(() => () => { if (pic) URL.revokeObjectURL(pic.url); }, [pic]);
 
@@ -110,7 +111,7 @@ function ProfileSection({ data, reload }: Section) {
   const save = async (e: FormEvent) => {
     e.preventDefault(); setError(""); setSaving(true);
     try {
-      await api("/settings/profile", { method: "PATCH", json: form });
+      await api("/settings/profile", { method: "PATCH", json: isAdmin ? form : { name: form.name, job_title: form.job_title, phone: form.phone } });
       toast("Profile saved."); reload(); refreshMe();
     } catch (err: any) { setError(err.message); } finally { setSaving(false); }
   };
@@ -149,7 +150,9 @@ function ProfileSection({ data, reload }: Section) {
             <label className="field">Job title<input type="text" value={form.job_title} maxLength={200} placeholder="For example, Site engineer" onChange={(e) => setForm({ ...form, job_title: e.target.value })} /></label>
             <label className="field">Contact number<input type="text" inputMode="tel" value={form.phone} maxLength={40} pattern="[0-9+\(\)\s.\-]*" title="Digits, spaces and + ( ) - ." placeholder="+351 …" onChange={(e) => setForm({ ...form, phone: e.target.value })} /></label>
             <label className="field">Email<input type="email" value={p.email} disabled /><span className="hint"><Icon name="access" size={13} />Used to sign in. Ask an administrator to change it.</span></label>
-            <label className="field">Department<input type="text" value={p.department || "Not set"} disabled /><span className="hint"><Icon name="access" size={13} />Set by an administrator.</span></label>
+            {isAdmin
+              ? <label className="field">Department<input type="text" value={form.department} maxLength={200} onChange={(e) => setForm({ ...form, department: e.target.value })} /></label>
+              : <label className="field">Department<input type="text" value={p.department || "Not set"} disabled /><span className="hint"><Icon name="access" size={13} />Set by an administrator.</span></label>}
             <label className="field">Role<input type="text" value={p.role_label + (p.is_project_manager && p.system_role === "user" ? " · project manager" : "")} disabled /><span className="hint"><Icon name="access" size={13} />Set by an administrator.</span></label>
           </div>
           {error && <div className="error" role="alert" style={{ marginTop: 16 }}>{error}</div>}
@@ -157,8 +160,8 @@ function ProfileSection({ data, reload }: Section) {
         <div className="sfoot">
           <span className="small">{dirty ? "You have unsaved changes." : "All changes saved."}</span>
           <span className="row">
-            <button type="button" className="btn" disabled={!dirty || saving} onClick={() => { setForm({ name: p.name, job_title: p.job_title, phone: p.phone }); setPic(null); setError(""); }}>Cancel</button>
-            <button className="btn pri" disabled={!(form.name !== p.name || form.job_title !== p.job_title || form.phone !== p.phone) || saving || !form.name.trim()}>{saving ? "Saving…" : "Save changes"}</button>
+            <button type="button" className="btn" disabled={!dirty || saving} onClick={() => { setForm({ name: p.name, job_title: p.job_title, phone: p.phone, department: p.department }); setPic(null); setError(""); }}>Cancel</button>
+            <button className="btn pri" disabled={!(form.name !== p.name || form.job_title !== p.job_title || form.phone !== p.phone || form.department !== p.department) || saving || !form.name.trim()}>{saving ? "Saving…" : "Save changes"}</button>
           </span>
         </div>
       </form>

@@ -23,9 +23,11 @@ def test_settings_load_for_the_signed_in_person_only(w):
 
 def test_profile_edit_persists_and_admin_fields_stay_locked(w):
     r = w.emp.patch("/api/settings/profile", json={"name": "Emma Ng", "job_title": "Analyst", "phone": "+351 912 345",
-                                                    "email": "x@evil.example", "department": "Hacking",
-                                                    "system_role": "admin"})
+                                                    "email": "x@evil.example", "system_role": "admin"})
     assert r.status_code == 200
+    assert w.emp.patch("/api/settings/profile", json={"name": "Emma Ng", "department": "Hacking"}).status_code == 403
+    assert w.admin.patch("/api/settings/profile", json={"name": "Administrator", "department": "Operations"}).status_code == 200
+    assert w.admin.get("/api/settings").json()["profile"]["department"] == "Operations"
     d = w.emp.get("/api/settings").json()["profile"]
     assert (d["name"], d["job_title"], d["phone"]) == ("Emma Ng", "Analyst", "+351 912 345")
     assert d["email"] == "emp@example.com" and d["department"] == "" and d["system_role"] == "user"

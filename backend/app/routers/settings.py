@@ -48,6 +48,10 @@ def my_settings(user: User = Depends(current_user), db: Session = Depends(get_db
 @router.patch("/profile")
 def update_profile(body: ProfileIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
     """Only what a person may change about themselves. Email, department and role stay with the administrator."""
+    if body.department is not None and body.department.strip() != user.department:
+        if user.system_role != "admin":
+            raise HTTPException(403, "Only an administrator can change a department")
+        user.department = body.department.strip()
     user.name, user.job_title, user.phone = body.name.strip(), body.job_title.strip(), body.phone.strip()
     if not user.name:
         raise HTTPException(422, "Name cannot be empty")
