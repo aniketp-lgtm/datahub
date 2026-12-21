@@ -156,6 +156,22 @@ export default function Files() {
         {p && <div className="row"><Link className="btn" to={`/projects/${p.id}/model`}>Client model</Link>{p.my_level >= 2 && <Link className="btn" to={`/access?project=${p.id}`}>Manage access</Link>}</div>}
       </div>
 
+      {p && !p.model_version && (
+        <div className="model-card none">
+          <div className="grow"><strong>This project has no client model yet</strong>
+            <div className="small">{p.my_level >= 2 ? "Upload the client model first: it sets the filters for searching records, and checks every spreadsheet you add." : "A project manager needs to upload the client model. Until then records cannot be searched by filters."}</div></div>
+          <Link className="btn pri" to={`/projects/${p.id}/model`}>{p.my_level >= 2 ? "Upload the client model" : "About the client model"}</Link>
+        </div>
+      )}
+      {p && p.model_version && (
+        <div className="model-card">
+          <div className="grow"><strong>Client model v{p.model_version}</strong>
+            <div className="small">{p.files_to_review > 0 ? `${p.files_to_review} ${p.files_to_review === 1 ? "spreadsheet has" : "spreadsheets have"} columns to match.` : "All spreadsheets are matched to the model."}</div></div>
+          <Link className="btn" to={`/search?project=${p.id}`}>Search records</Link>
+          <Link className="btn" to={`/projects/${p.id}/model`}>{p.my_level >= 2 ? "Update model" : "View model"}</Link>
+        </div>
+      )}
+
       {p && p.can_upload && !p.archived && (
         <div className={"drop row between" + (over ? " over" : "")} onDragOver={(e) => { e.preventDefault(); setOver(true); }} onDragLeave={() => setOver(false)} onDrop={onDrop}>
           <div>

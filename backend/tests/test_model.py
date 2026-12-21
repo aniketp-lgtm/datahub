@@ -143,3 +143,28 @@ def test_template_is_a_valid_model(w):
     assert r.status_code == 200
     variables, errors = cm.parse_model(cm.table_from_file("t.xlsx", r.content))
     assert errors == [] and len(variables) == 8
+
+
+def test_record_search_uses_the_model_and_respects_access(w):
+    url = f"/api/projects/{w.p1}/records"
+    assert w.emp.post(url, json={}).json() == {"model": None, "project": {"id": str(w.p1), "name": w.emp.post(url, json={}).json()["project"]["name"], "can_manage": False}}
+    publish(w.pm, w)
+    data = [["ID", "Full name", "Town", "status", "value", "Notes"],
+            [1, "Ada", "Porto", "active", 100, "x"], [2, "Ben", "Lisbon", "inactive", 500, ""],
+            [3, "Cy", "Faro", "active", 900, ""]]
+    w.upload(w.emp, name="contacts.csv", content=csv(data))
+    r = w.emp.post(url, json={}).json()
+    assert r["total"] == 3 and {f["name"] for f in r["facets"]} == {"contact_id", "name", "city", "status", "value"}
+    status = next(f for f in r["facets"] if f["name"] == "status")
+    assert status["options"] == [{"value": "active", "count": 2}, {"value": "inactive", "count": 1}]
+    assert r["files"]["needs_review"][0]["name"] == "contacts.csv"       # the Notes column is not matched
+    pick = lambda **f: w.emp.post(url, json={"filters": f}).json()
+    assert pick(status={"any": ["active"]})["total"] == 2
+    assert pick(status={"any": ["active"]}, value={"min": 200})["total"] == 1
+    assert pick(value={"max": 500})["total"] == 2
+    got = pick(status={"any": ["active"]}, city={"contains": "por"})
+    assert got["total"] == 1 and got["results"][0]["values"]["name"] == "Ada" and got["results"][0]["row"] == 2
+    # the options for a variable still show what is available when another variable is filtered
+    assert next(f for f in pick(status={"any": ["inactive"]})["facets"] if f["name"] == "status")["options"][0]["count"] == 2
+    assert w.emp.post(url, json={"q": "lisbon"}).json()["total"] == 1
+    assert w.outsider.post(url, json={}).status_code == 404

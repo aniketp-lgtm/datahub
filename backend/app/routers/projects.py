@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 from .. import audit
 from .. import permissions as perm
 from ..db import get_db
-from ..models import AccessRequest, File, GroupManager, Project, ProjectAccess, ProjectGroup, User
+from ..models import AccessRequest, File, FileMapping, GroupManager, ModelVersion, Project, ProjectAccess, ProjectGroup, User
 from ..schemas import ProjectCreate, ProjectUpdate
 from ..security import current_user
 
@@ -19,7 +19,12 @@ def project_out(db: Session, user: User, p: Project) -> dict:
     lv = perm.level(db, user, p)
     count, size = db.execute(select(func.count(), func.coalesce(func.sum(File.size_bytes), 0)).where(
         File.project_id == p.id, File.deleted_at.is_(None), File.status == "ready")).one()
-    return {"id": p.id, "name": p.name, "description": p.description, "archived": p.archived,
+    model = db.scalar(select(ModelVersion.version_no).where(ModelVersion.project_id == p.id,
+                                                            ModelVersion.status == "published")
+                      .order_by(ModelVersion.version_no.desc()).limit(1))
+    review = db.scalar(select(func.count()).select_from(FileMapping).where(
+        FileMapping.project_id == p.id, FileMapping.status == "needs_review")) if model else 0
+    return {"model_version": model, "files_to_review": review, "id": p.id, "name": p.name, "description": p.description, "archived": p.archived,
             "group": {"id": p.group_id, "name": p.group.name}, "created_at": p.created_at,
             "my_level": lv, "my_role": perm.role_label(db, user, p), "can_upload": perm.can_upload(db, user, p),
             "file_count": count, "total_bytes": int(size),
