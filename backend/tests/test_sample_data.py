@@ -47,3 +47,25 @@ def test_reset_reloads_only_the_sample_projects(w):
     assert c.post("/api/auth/login", json={"email": "sara.sample@example.com", "password": first["password"]}).status_code == 401
     assert c.post("/api/auth/login", json={"email": "sara.sample@example.com", "password": again.json()["password"]}).status_code == 200
     assert "Sample data reset" in [i["action"] for i in w.admin.get("/api/audit").json()["items"]]
+
+
+def test_delete_sample_data_removes_only_sample_data(w):
+    from app.db import SessionLocal
+    from app.models import AuditLog, Project, User
+    from sqlalchemy import func, select
+    mine = w.admin.post("/api/projects", json={"name": "Real project", "group_id": w.g1}).json()["id"]
+    assert w.admin.post("/api/admin/sample-data").status_code == 201
+    with SessionLocal() as db:
+        before_users = db.scalar(select(func.count()).select_from(User))
+    r = w.admin.delete("/api/admin/sample-data")
+    assert r.status_code == 200 and r.json()["projects"] == 3 and r.json()["people"] == 6
+    names = [p["name"] for p in w.admin.get("/api/projects").json()]
+    assert sorted(names) == ["Alpha", "Beta", "Real project"]
+    with SessionLocal() as db:
+        assert db.scalar(select(func.count()).select_from(User)) == before_users - 6
+        assert db.scalar(select(User.id).where(User.email.like("%.sample@example.com"))) is None
+        assert db.scalar(select(func.count()).select_from(AuditLog).where(AuditLog.detail.like("%sample%"))) == 0
+    assert {u["email"] for u in w.admin.get("/api/admin/users").json()} >= {"admin@example.com", "emp@example.com"}
+    assert w.admin.delete("/api/admin/sample-data").status_code == 404           # nothing left to delete
+    assert w.emp.delete("/api/admin/sample-data").status_code == 403
+    assert w.admin.post("/api/admin/sample-data").status_code == 201             # and it can be loaded again

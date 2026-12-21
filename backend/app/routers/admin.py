@@ -141,3 +141,14 @@ def load_sample_data(reset: bool = False, admin: User = Depends(require_admin), 
     if not get_settings().test_mode:
         raise HTTPException(403, "Sample data can only be loaded on the test setup")
     return sample_data.load(db, admin, reset=reset)
+
+
+@router.delete("/sample-data")
+def delete_sample_data(admin: User = Depends(require_admin), db: Session = Depends(get_db)):
+    """Test setup only: removes the sample projects, files and people, and nothing else."""
+    if not get_settings().test_mode:
+        raise HTTPException(403, "Sample data can only be deleted on the test setup")
+    result = sample_data.delete_all(db, admin)
+    audit.log(db, admin, "Sample data deleted")
+    db.commit()
+    return result

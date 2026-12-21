@@ -45,6 +45,14 @@ export default function Users() {
     setLoading(false);
   };
 
+  const deleteSample = async () => {
+    if (!(await confirm("This deletes the three sample projects with all their files, the six sample people, and the log entries about them. Everything else (your own users, projects, files and settings) stays. It cannot be undone.", { title: "Delete all sample data?", action: "Delete sample data", danger: true }))) return;
+    setLoading(true);
+    try { const r = await api("/admin/sample-data", { method: "DELETE" }); toast(`Sample data deleted: ${r.projects} projects and ${r.people} people.`); setSample(null); users.reload(); groups.reload(); }
+    catch (err: any) { toast(err.message); }
+    setLoading(false);
+  };
+
   return (
     <>
       <div>
@@ -71,9 +79,12 @@ export default function Users() {
         <div className="card pad row between">
           <div>
             <h2>Sample data</h2>
-            <div className="small">Sample files stop downloading after the site restarts, because storage here is temporary. A reset removes the three sample projects and loads them again with fresh files. Your other projects are not touched.</div>
+            <div className="small">Sample files stop downloading after the site restarts, because storage here is temporary. A reset removes the three sample projects and loads them again with fresh files. Delete removes all the sample data and leaves nothing behind. Your other projects are not touched.</div>
           </div>
-          <button className="btn" disabled={loading} onClick={() => loadSample(true)}>{loading ? "Resetting, this takes a few seconds…" : "Reset sample data"}</button>
+          <div className="row">
+            <button className="btn" disabled={loading} onClick={() => loadSample(true)}>{loading ? "Working, this takes a few seconds…" : "Reset sample data"}</button>
+            <button className="btn danger" disabled={loading} onClick={deleteSample}>Delete sample data</button>
+          </div>
         </div>
       )}
       {sample && (

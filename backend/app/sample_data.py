@@ -12,12 +12,13 @@ import uuid
 import wave
 
 from fastapi import HTTPException
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, or_, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from . import audit
 from .extract import file_type_for
-from .models import (AccessRequest, File, FileVersion, Folder, GroupManager, Project, ProjectAccess, ProjectGroup,
+from .models import (AccessRequest, AuditLog, File, FileVersion, Folder, GroupManager, Project, ProjectAccess, ProjectGroup,
                      Tag, User, now)
 from .processing import process_file
 from .security import hash_password
@@ -210,6 +211,42 @@ def _remove_projects(db: Session) -> int:
     db.flush()
     db.expire_all()
     return len(projects)
+
+
+def delete_all(db: Session, admin: User) -> dict:
+    """Removes the sample projects, files and the six sample people, and nothing else. Their audit entries go too.
+    The two sample groups are removed only if they are empty afterwards. Test setup only."""
+    people = db.scalars(select(User).where(User.email.in_([EMAIL.format(k) for k, *_ in PEOPLE]))).all()
+    projects = db.scalars(select(Project).where(Project.name.in_(PROJECT_NAMES))).all()
+    person_ids, project_ids = [p.id for p in people], [p.id for p in projects]
+    file_ids = list(db.scalars(select(File.id).where(File.project_id.in_(project_ids)))) if project_ids else []
+    if not people and not projects:
+        raise HTTPException(404, "There is no sample data to delete")
+    conds = [AuditLog.action.in_(("Sample data loaded", "Sample data reset"))]
+    if person_ids:
+        conds.append(AuditLog.user_id.in_(person_ids))
+    if project_ids:
+        conds.append(AuditLog.project_id.in_(project_ids))
+    if file_ids:
+        conds.append(AuditLog.file_id.in_(file_ids))
+    db.execute(delete(AuditLog).where(or_(*conds)))
+    removed_projects = _remove_projects(db)
+    try:
+        with db.begin_nested():
+            if person_ids:
+                db.execute(delete(User).where(User.id.in_(person_ids)))
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, "A sample person is used by something that is not sample data (for example, a project you created for them), so nothing was deleted.")
+    groups = 0
+    for g in db.scalars(select(ProjectGroup).where(ProjectGroup.name.in_(("Consulting", "Research")))):
+        if not db.scalar(select(Project.id).where(Project.group_id == g.id).limit(1)) \
+                and not db.scalar(select(GroupManager.user_id).where(GroupManager.group_id == g.id).limit(1)):
+            db.delete(g)
+            groups += 1
+    db.flush()
+    db.commit()
+    return {"projects": removed_projects, "people": len(people), "groups": groups}
 
 
 def load(db: Session, admin: User, reset: bool = False) -> dict:
