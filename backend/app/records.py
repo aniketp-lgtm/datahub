@@ -140,8 +140,7 @@ def search(db: Session, project_id, q: str, filters: dict, page: int, page_size:
             if not failed:
                 hits.append((f, r))
     start = (max(page, 1) - 1) * page_size
-    key_vars = [n for n, v in variables.items() if v["key"]]
-    shown = key_vars + [n for n in variables if n not in key_vars][:SHOWN]
+    shown = list(variables)[:SHOWN + 1]  # the model is already ordered by importance
     results = [{"file_id": f.id, "file": f.name, "sheet": r["sheet"], "row": r["row"],
                 "values": {n: r["values"].get(n, "") for n in shown}} for f, r in hits[start:start + page_size]]
     facets = []

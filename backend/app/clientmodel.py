@@ -191,10 +191,55 @@ def _kind(values: list[str]) -> str:
 _GENERIC = re.compile(r"^column \d+$")
 
 
-def infer_model(tabs: list[tuple[str, list[list]]]) -> list[dict]:
+_TIERS = (  # (tier, words): who someone is first, then how to reach or place them, then the rest
+    (1, r"(full|first|last|sur|given|family|client|customer|contact|person|company|business|organi[sz]ation|firm|"
+        r"employer|account|candidate|lead)?\s?(name|surname)\b|\b(company|organi[sz]ation|employer|firm|business|"
+        r"occupation|profession|job|title|role|position|designation|e-?mail)\b"),
+    (2, r"\b(phone|mobile|tel|telephone|contact number|city|town|country|region|state|location|address|industry|sector|"
+        r"department|status|stage|segment|category|type|owner|manager|revenue|value|amount|price|size|score|rating|"
+        r"id|code|ref|reference|number)\b"),
+    (4, r"\b(note|notes|comment|comments|remark|remarks|description|created|updated|modified|timestamp|internal|"
+        r"misc|other|unnamed)\b"),
+)
+
+
+_FIRST = (r"(name|surname)\b", r"\b(company|organi[sz]ation|employer|firm|business)\b",
+          r"\b(occupation|profession|job|title|role|position|designation)\b", r"\be-?mail\b")
+_AS_TEXT = re.compile(r"\b(phone|mobile|tel|telephone|zip|postal|postcode|pin|code)\b")
+
+
+def _sub(name: str) -> int:
+    n = norm(name)
+    return next((i for i, p in enumerate(_FIRST) if re.search(p, n)), len(_FIRST))
+
+
+def _tier(name: str, key: bool, kind: str) -> int:
+    n = norm(name)
+    for tier, pattern in _TIERS:
+        if re.search(pattern, n):
+            return tier
+    if key:
+        return 2
+    return 3 if kind != "text" else 3
+
+
+def rank(variables: list[dict], stats: dict[str, tuple[float, int, int]]) -> list[dict]:
+    """Most important first. Importance comes from what the variable is (names, companies and job titles lead, then
+    ways to reach or place a person, then the rest, then notes and timestamps), then how complete it is, how many
+    tabs it appears in, and finally the order it had in the file."""
+    scored = []
+    for i, v in enumerate(variables):
+        fill, tabs, pos = stats.get(norm(v["name"]), (0.0, 1, i))
+        v["priority"] = _tier(v["name"], v["key"], v["type"])
+        scored.append((v["priority"], _sub(v["name"]) if v["priority"] == 1 else 0, -(fill * 10 + min(tabs, 5)), pos, i, v))
+    return [x[-1] for x in sorted(scored, key=lambda t: t[:5])]
+
+
+def infer_model(tabs: list[tuple[str, list[list]]]) -> tuple[list[dict], dict]:
     """Works out the variables from the columns of every tab: each column name becomes a variable, its type
     and allowed values are judged from the values under it. The same column in several tabs is one variable."""
     columns: dict[str, dict] = {}
+    pos = 0
     for tab, table in tabs:
         rows = [[display(c) for c in r] for r in table]
         rows = [r for r in rows if any(r)]
@@ -204,41 +249,60 @@ def infer_model(tabs: list[tuple[str, list[list]]]) -> list[dict]:
             head = head.strip()
             if not head or _GENERIC.match(norm(head)):
                 continue
-            c = columns.setdefault(norm(head), {"name": head, "values": [], "rows": 0, "tabs": set()})
+            c = columns.setdefault(norm(head), {"name": head, "values": [], "rows": 0, "tabs": set(), "pos": pos})
+            pos += 1
             c["tabs"].add(tab)
             for r in rows[1:]:
                 c["rows"] += 1
                 if i < len(r) and r[i].strip():
                     c["values"].append(r[i].strip())
-    out, key_taken = [], False
-    for c in columns.values():
+    out, stats, key_taken = [], {}, False
+    for k, c in columns.items():
         if not c["values"]:
             continue
         vals, kind = c["values"], _kind(c["values"])
-        allowed = sorted({v for v in vals}, key=str.casefold) if kind == "choice" else []
-        if kind == "choice":  # one spelling per value, even when the cases differ
-            allowed = list({norm(v): v for v in sorted(vals, key=str.casefold)}.values())
+        if _AS_TEXT.search(norm(c["name"])) and kind in ("integer", "number", "choice"):
+            kind = "text"  # phone numbers and codes are not quantities
+        allowed = list({norm(v): v for v in sorted(vals, key=str.casefold)}.values()) if kind == "choice" else []
         unique = len({norm(v) for v in vals}) == len(vals) == c["rows"] and len(vals) >= 3
         key = unique and not key_taken and bool(_ID.search(norm(c["name"])))
         key_taken = key_taken or key
         out.append({"name": c["name"], "label": "", "type": kind, "unit": "", "required": False, "allowed": allowed,
                     "min": None, "max": None, "key": key, "aliases": [],
                     "description": "Found in: " + ", ".join(sorted(c["tabs"]))[:200]})
-    return out
+        stats[k] = (len(vals) / max(c["rows"], 1), len(c["tabs"]), c["pos"])
+    return out, stats
 
 
 def build_model(tabs: list[tuple[str, list[list]]]) -> tuple[list[dict], list[str], str]:
-    """Reads every tab. A tab that lists variables (name, type, allowed values, …) is used as it is; otherwise the
-    variables are worked out from the columns of the data tabs. Returns variables, problems, and how it was read."""
+    """Reads every tab. Tabs that list variables (name, type, allowed values, …) give the definitions; every other tab
+    adds the columns it has that are not defined yet, with their types judged from the data. The result is ordered
+    by importance. Returns variables, problems, and how it was read."""
     defined = [(n, t) for n, t in ((n, definition_table(t)) for n, t in tabs) if t is not None]
-    if defined:
-        name, table = next((x for x in defined if norm(x[0]) == norm(TAB)), defined[0])
-        variables, errors = parse_model(table)
-        return variables, errors, f"the “{name}” tab"
-    variables = infer_model(tabs)
-    errors = [] if variables else ["No variables could be found: none of the tabs has a header row with data "
-                                   "underneath it."]
-    return variables, errors, "worked out from the columns"
+    used = {n for n, _ in defined}
+    variables, errors, parts = [], [], []
+    for name, table in sorted(defined, key=lambda x: norm(x[0]) != norm(TAB)):
+        vs, errs = parse_model(table)
+        have = {norm(x) for v in variables for x in [v["name"], v["label"], *v["aliases"]] if x}
+        variables += [v for v in vs if norm(v["name"]) not in have]
+        errors += [f"{name}: {e}" for e in errs] if len(defined) > 1 else errs
+        parts.append(f"definitions from “{name}”")
+    data_tabs = [(n, t) for n, t in tabs if n not in used]
+    found, stats = infer_model(data_tabs)
+    if found:
+        have = {norm(x) for v in variables for x in [v["name"], v["label"], *v["aliases"]] if x}
+        added = [v for v in found if norm(v["name"]) not in have]
+        variables += added
+        parts.append(f"{len(added)} columns found in {len(data_tabs)} other {'tab' if len(data_tabs) == 1 else 'tabs'}"
+                     if defined else f"columns of {len(data_tabs)} {'tab' if len(data_tabs) == 1 else 'tabs'}")
+    if not variables and not errors:
+        errors = ["No variables could be found: none of the tabs has a header row with data underneath it."]
+    # defined variables use the data's completeness too, when the same column appears in a data tab
+    for v in variables:
+        for x in [v["name"], v["label"], *v["aliases"]]:
+            if x and norm(x) in stats:
+                stats.setdefault(norm(v["name"]), stats[norm(x)])
+    return rank(variables, stats), errors, "worked out from " + " and ".join(parts) if parts else "empty"
 
 
 def parse_model(table: list[list]) -> tuple[list[dict], list[str]]:

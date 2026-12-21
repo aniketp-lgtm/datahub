@@ -3,7 +3,7 @@ import { Link, useParams } from "react-router-dom";
 import { api, when } from "../api";
 import { Status, useApp, useLoad } from "../ctx";
 
-type Variable = { name: string; label: string; type: string; unit: string; required: boolean; allowed: string[]; min: number | null; max: number | null; key: boolean; aliases: string[]; description: string };
+type Variable = { priority?: number; name: string; label: string; type: string; unit: string; required: boolean; allowed: string[]; min: number | null; max: number | null; key: boolean; aliases: string[]; description: string };
 type Version = { version_no: number; source: string; note: string; created_at: string; by: string; variable_count: number; variables?: Variable[] };
 type Changes = { added: string[]; removed: string[]; changed: { name: string; fields: { field: string; from: any; to: any }[] }[] };
 type Data = {
@@ -18,9 +18,9 @@ const rules = (v: Variable) => [v.required && "required", v.key && "identifies a
 function Variables({ list }: { list: Variable[] }) {
   return (
     <div className="scroll"><table>
-      <thead><tr><th>Variable</th><th>Type</th><th>Unit</th><th>Rules</th><th>Also matches columns named</th></tr></thead>
+      <thead><tr><th>Variable</th><th>Importance</th><th>Type</th><th>Unit</th><th>Rules</th><th>Also matches columns named</th></tr></thead>
       <tbody>{list.map((v) => (
-        <tr key={v.name}><th scope="row">{v.name}{v.description && <div className="small">{v.description}</div>}</th><td>{v.type}</td><td>{v.unit}</td><td>{rules(v)}</td><td>{[v.label, ...v.aliases].filter(Boolean).join(", ")}</td></tr>
+        <tr key={v.name}><th scope="row">{v.name}{v.description && <div className="small">{v.description}</div>}</th><td>{v.priority ? <span className={"pill " + (v.priority === 1 ? "dark" : v.priority === 2 ? "" : "grey")}>{v.priority === 1 ? "Highest" : v.priority === 2 ? "High" : v.priority === 3 ? "Normal" : "Low"}</span> : null}</td><td>{v.type}</td><td>{v.unit}</td><td>{rules(v)}</td><td>{[v.label, ...v.aliases].filter(Boolean).join(", ")}</td></tr>
       ))}</tbody>
     </table></div>
   );

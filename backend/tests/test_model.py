@@ -211,3 +211,28 @@ def test_a_dictionary_tab_with_other_column_names_is_understood(w):
     assert w.pm.post(f"/api/projects/{w.p1}/model/upload", files={"file": ("d.xlsx", buf.getvalue())}).json()["errors"] == 0
     got = {v["name"]: v["type"] for v in model(w.pm, w)["draft"]["variables"]}
     assert got == {"colour": "choice", "weight": "number", "fragile": "yes/no"}
+
+
+def test_every_tab_is_read_and_variables_are_ranked(w):
+    from openpyxl import Workbook
+    wb = Workbook()
+    wb.active.title = "Dictionary"
+    for r in [["Field", "Type", "Description"], ["Seats", "int", "how many"], ["Full name", "text", "who"]]:
+        wb.active.append(r)
+    leads = wb.create_sheet("Leads")
+    leads.append(["Notes", "Created", "Phone", "Region", "Company", "Job title", "Full name", "Email"])
+    for i in range(8):
+        leads.append([f"n{i}", "2025-01-01", f"+351 9{i}", "North", f"Co{i}", "CEO", f"P{i}", f"a{i}@x.com"])
+    more = wb.create_sheet("More")
+    more.append(["Industry", "Company"])
+    for i in range(4):
+        more.append(["Tech", f"Co{i}"])
+    buf = io.BytesIO()
+    wb.save(buf)
+    assert w.pm.post(f"/api/projects/{w.p1}/model/upload", files={"file": ("any.xlsx", buf.getvalue())}).json()["errors"] == 0
+    names = [v["name"] for v in model(w.pm, w)["draft"]["variables"]]
+    assert names[:4] == ["Full name", "Company", "Job title", "Email"]       # who someone is comes first
+    assert names.index("Phone") < names.index("Seats") < names.index("Notes")  # then reach/place, then the rest, notes last
+    assert {"Industry", "Seats", "Phone"} <= set(names)                      # dictionary and every data tab combined
+    got = {v["name"]: v for v in model(w.pm, w)["draft"]["variables"]}
+    assert got["Phone"]["type"] == "text" and got["Seats"]["type"] == "integer" and got["Full name"]["priority"] == 1
