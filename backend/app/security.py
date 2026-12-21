@@ -40,7 +40,8 @@ def hash_token(token: str) -> str:
 
 
 def make_jwt(payload: dict, seconds: int) -> str:
-    data = {**payload, "exp": datetime.now(timezone.utc) + timedelta(seconds=seconds)}
+    t = datetime.now(timezone.utc)
+    data = {**payload, "iat": int(t.timestamp()), "t": t.timestamp(), "exp": t + timedelta(seconds=seconds)}
     return jwt.encode(data, get_settings().secret_key, algorithm="HS256")
 
 
@@ -59,7 +60,17 @@ def current_user(request: Request, db: Session = Depends(get_db)) -> User:
     user = db.get(User, data.get("sub"))
     if user is None or not user.is_active:
         raise HTTPException(401, "Please log in")
+    if user.sessions_valid_from is not None and data.get("t", 0) < user.sessions_valid_from.timestamp():
+        raise HTTPException(401, "Please log in")  # signed out from another device
     return user
+
+
+def start_session(response, user: User) -> None:
+    """Sets the sign-in cookie."""
+    s = get_settings()
+    token = make_jwt({"kind": "session", "sub": str(user.id)}, s.session_hours * 3600)
+    response.set_cookie(COOKIE, token, max_age=s.session_hours * 3600, httponly=True,
+                        secure=s.cookie_secure, samesite="lax", path="/")
 
 
 def require_admin(user: User = Depends(current_user)) -> User:

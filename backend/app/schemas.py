@@ -53,6 +53,7 @@ class GrantIn(BaseModel):
 class AccessRequestIn(BaseModel):
     project_id: uuid.UUID
     level: Literal["view", "upload"] = "view"
+    reason: str = Field(default="", max_length=500)
 
 
 class FileUpdate(BaseModel):
@@ -86,3 +87,26 @@ class MappingIn(BaseModel):
 class RegisterIn(BaseModel):
     project_id: uuid.UUID | None = None  # empty = the company-wide register
     sheet_url: str = Field(max_length=500)
+
+
+class ProfileIn(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    job_title: str = Field(default="", max_length=200)
+    phone: str = Field(default="", max_length=40, pattern=r"^[0-9+()\-.\s]*$")
+
+
+class PreferencesIn(BaseModel):
+    theme: Literal["light", "dark", "system"]
+    timezone: str = Field(max_length=64)
+    date_format: Literal["dmy", "mdy", "ymd"]
+    time_format: Literal["12h", "24h"]
+
+
+class NotificationPrefsIn(BaseModel):
+    access: bool
+    files: bool
+
+
+class PasswordIn(BaseModel):
+    current: str = Field(max_length=200)
+    new: str = Field(min_length=10, max_length=200)

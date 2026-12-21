@@ -14,6 +14,11 @@ const PATHS: Record<string, ReactNode> = {
   sheet: <><rect x="3.5" y="4" width="13" height="12" rx="1.5" /><path d="M3.5 8h13M3.5 12h13M8.5 8v8" /></>,
   menu: <><path d="M3.5 6h13M3.5 10h13M3.5 14h13" /></>,
   chevron: <><path d="m6 12 4-4 4 4" /></>,
+  settings: <><circle cx="10" cy="10" r="2.5" /><path d="M10 3v1.8M10 15.2V17M3 10h1.8M15.2 10H17M5.05 5.05l1.27 1.27M13.68 13.68l1.27 1.27M14.95 5.05l-1.27 1.27M6.32 13.68l-1.27 1.27" /></>,
+  check: <><path d="m4.5 10.5 3.5 3.5 7.5-8" /></>,
+  cross: <><path d="m6 6 8 8M14 6l-8 8" /></>,
+  eye: <><path d="M2.5 10S5 5 10 5s7.5 5 7.5 5-2.5 5-7.5 5-7.5-5-7.5-5z" /><circle cx="10" cy="10" r="2" /></>,
+  eyeoff: <><path d="M2.5 10S5 5 10 5c1.2 0 2.3.3 3.2.8M17.5 10S15 15 10 15c-1.2 0-2.3-.3-3.2-.8M3.5 3.5l13 13" /></>,
   logout: <><path d="M8 4H5.5A1.5 1.5 0 0 0 4 5.5v9A1.5 1.5 0 0 0 5.5 16H8M12.5 13l3-3-3-3M15.5 10H8" /></>,
 };
 
@@ -112,5 +117,18 @@ export function AuthLayout({ children }: { children: ReactNode }) {
       </div>
       <div className="auth-form">{children}</div>
     </div>
+  );
+}
+
+/** A person's picture, or their initials when they have none. `version` changes when the picture does. */
+export function Avatar({ name, version, size = 32, src }: { name: string; version?: number | null; size?: number; src?: string }) {
+  const initials = name.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]!.toUpperCase()).join("") || "?";
+  const url = src ?? (version ? `/api/settings/avatar?v=${version}` : "");
+  const [broken, setBroken] = useState(false);
+  useEffect(() => setBroken(false), [url]);
+  return (
+    <span className="avatar" style={{ width: size, height: size, fontSize: Math.max(11, Math.round(size * 0.37)) }} aria-hidden="true">
+      {url && !broken ? <img src={url} alt="" onError={() => setBroken(true)} /> : initials}
+    </span>
   );
 }

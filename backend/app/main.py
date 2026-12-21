@@ -13,7 +13,7 @@ from . import audit
 from .config import get_settings
 from .db import SessionLocal
 from .models import File, User, now
-from .routers import access, admin, audit as audit_router, auth, contacts, duplicates, files, folders, model, notifications, projects, registers, sheets
+from .routers import access, admin, settings as settings_router, audit as audit_router, auth, contacts, duplicates, files, folders, model, notifications, projects, registers, sheets
 from .security import hash_password
 
 log = logging.getLogger("datahub")
@@ -119,7 +119,7 @@ def public_config():
 
 
 for r in (auth.router, admin.router, projects.router, access.router, files.router, folders.router,
-          duplicates.router, contacts.router, model.router, notifications.router, registers.router, sheets.router, audit_router.router):
+          duplicates.router, contacts.router, model.router, notifications.router, registers.router, sheets.router, audit_router.router, settings_router.router):
     app.include_router(r)
 
 # The built website (frontend/dist) is served by the same service.

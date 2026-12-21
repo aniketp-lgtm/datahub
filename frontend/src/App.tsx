@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, NavLink, Navigate, Route, Routes, useLocation } from "react-router-dom";
-import { api, Me } from "./api";
+import { api, Me, setFormat } from "./api";
+import { applyTheme } from "./theme";
 import { AppCtx, Ctx } from "./ctx";
-import { Dialog, DialogRequest, Icon, useTableLabels } from "./ui";
+import { Avatar, Dialog, DialogRequest, Icon, useTableLabels } from "./ui";
 import Login from "./pages/Login";
 import Verify from "./pages/Verify";
 import Projects from "./pages/Projects";
@@ -17,6 +18,7 @@ import Model from "./pages/Model";
 import Notifications from "./pages/Notifications";
 import Registers from "./pages/Registers";
 import Contacts from "./pages/Contacts";
+import Settings from "./pages/Settings";
 
 const ROLE = { admin: "Administrator", manager: "Manager", user: "Employee" };
 
@@ -44,6 +46,11 @@ export default function App() {
     window.addEventListener("dh-logout", out);
     return () => window.removeEventListener("dh-logout", out);
   }, [refreshMe]);
+
+  // Appearance and formats come from the saved settings of whoever is signed in.
+  const theme = me?.prefs.theme;
+  useEffect(() => { if (theme) applyTheme(theme); }, [theme]);
+  if (me) setFormat(me.prefs);
 
   const canManage = !!me && (me.system_role !== "user" || me.is_project_manager);
   useEffect(() => {
@@ -100,7 +107,6 @@ export default function App() {
   const nav = ({ isActive }: { isActive: boolean }) => "nav" + (isActive ? " on" : "");
 
   const roleLabel = me.system_role === "user" && me.is_project_manager ? "Project manager" : ROLE[me.system_role];
-  const initials = me.name.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]!.toUpperCase()).join("") || "?";
   const item = (to: string, icon: string, label: string, n = 0, alert = false) => (
     <NavLink to={to} end={to === "/"} className={nav}><Icon name={icon} />{label}{n > 0 && <span className={"count" + (alert ? " alert" : "")}>{n}</span>}</NavLink>
   );
@@ -134,11 +140,12 @@ export default function App() {
             {menuOpen && (
               <div className="menu">
                 <div className="who"><div>{me.name}</div><div>{me.email}</div></div>
+                <Link to="/settings" className="menuitem"><Icon name="settings" size={16} />Settings</Link>
                 <button onClick={logout}><Icon name="logout" size={16} />Log out</button>
               </div>
             )}
             <button className="account-btn" aria-haspopup="true" aria-expanded={menuOpen} onClick={() => setMenuOpen(!menuOpen)}>
-              <span className="avatar" aria-hidden="true">{initials}</span>
+              <Avatar name={me.name} version={me.avatar} />
               <span style={{ minWidth: 0 }}><span className="name" style={{ display: "block" }}>{me.name}</span><span className="role" style={{ display: "block" }}>{roleLabel}</span></span>
               <Icon name="chevron" size={16} />
             </button>
@@ -155,6 +162,7 @@ export default function App() {
             <Route path="/projects/:projectId" element={<Files />} />
             <Route path="/projects/:projectId/model" element={<Model />} />
             <Route path="/files/:fileId" element={<FileDetail />} />
+            <Route path="/settings/*" element={<Settings />} />
             <Route path="/contacts" element={<Contacts />} />
             <Route path="/trash" element={<Trash />} />
             <Route path="/duplicates" element={<Duplicates />} />

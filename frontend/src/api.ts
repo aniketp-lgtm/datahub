@@ -39,7 +39,8 @@ export const query = (params: Record<string, any>) => {
   return s ? "?" + s : "";
 };
 
-export type Me = { id: string; email: string; name: string; department: string; system_role: "admin" | "manager" | "user"; is_project_manager: boolean; group_ids: string[] };
+export type Prefs = { theme: "light" | "dark" | "system"; timezone: string; date_format: "dmy" | "mdy" | "ymd"; time_format: "12h" | "24h"; notify_access: boolean; notify_files: boolean };
+export type Me = { avatar: number | null; prefs: Prefs; id: string; email: string; name: string; department: string; system_role: "admin" | "manager" | "user"; is_project_manager: boolean; group_ids: string[] };
 export type Project = { id: string; name: string; description: string; archived: boolean; group: { id: string; name: string }; my_level: number; my_role: string; can_upload: boolean; file_count: number; total_bytes: number; member_count: number };
 export type FileRow = { id: string; name: string; file_type: string; size_bytes: number; status: string; status_note: string; extraction_failed: boolean; current_version: number; uploaded_at: string; updated_at: string; deleted_at: string | null; uploader: { id: string; name: string }; project: { id: string; name: string }; tags: string[]; folder_id: string | null; linked?: boolean; can_edit: boolean; snippet?: string | null; purge_after?: string };
 
@@ -59,8 +60,31 @@ export function size(bytes: number): string {
   return (v < 10 ? v.toFixed(1) : Math.round(v)) + " " + units[i];
 }
 
-export const day = (iso: string) => new Date(iso).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
-export const when = (iso: string) => new Date(iso).toLocaleString(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+// Dates follow the person's Settings (time zone, date order, 12/24-hour clock).
+let fmt = { timezone: "", date_format: "dmy", time_format: "24h" };
+export const setFormat = (p: { timezone: string; date_format: string; time_format: string }) => { fmt = p; };
+function bits(iso: string, o: Intl.DateTimeFormatOptions): Record<string, string> {
+  const out: Record<string, string> = {};
+  const opts: Intl.DateTimeFormatOptions = { ...o, hour12: fmt.time_format === "12h" };
+  if (fmt.timezone) opts.timeZone = fmt.timezone;
+  for (const p of new Intl.DateTimeFormat("en-US", opts).formatToParts(new Date(iso))) out[p.type] = p.value;
+  return out;
+}
+const dayText = (b: Record<string, string>, year: boolean, numeric: boolean) => {
+  if (fmt.date_format === "ymd") return `${b.year}-${b.month}-${b.day}`;
+  if (fmt.date_format === "mdy") return `${b.month} ${b.day}${year ? ", " + b.year : ""}`;
+  return `${b.day} ${b.month}${year ? " " + b.year : ""}`;
+};
+export const day = (iso: string) => {
+  const ymd = fmt.date_format === "ymd";
+  return dayText(bits(iso, { day: ymd ? "2-digit" : "numeric", month: ymd ? "2-digit" : "short", year: "numeric" }), true, ymd);
+};
+export const when = (iso: string) => {
+  const ymd = fmt.date_format === "ymd";
+  const b = bits(iso, { day: ymd ? "2-digit" : "numeric", month: ymd ? "2-digit" : "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
+  const t = fmt.time_format === "12h" ? `${b.hour}:${b.minute} ${b.dayPeriod ?? ""}`.trim() : `${b.hour === "24" ? "00" : b.hour}:${b.minute}`;
+  return `${dayText(b, ymd, ymd)} ${t}`;
+};
 
 export type Folder = { id: string; name: string; parent_id: string | null; file_count: number };
 export type FileBrief = { id: string; name: string; uploader: string; uploaded_at: string; can_edit: boolean };

@@ -43,6 +43,15 @@ class User(Base):
     verify_token_hash: Mapped[str | None] = mapped_column(String(64), index=True)
     verify_expires: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     failed_logins: Mapped[int] = mapped_column(Integer, default=0)
+    phone: Mapped[str] = mapped_column(String(40), default="")
+    job_title: Mapped[str] = mapped_column(String(200), default="")
+    avatar_key: Mapped[str | None] = mapped_column(String(300))
+    avatar_updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    prev_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    password_changed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    sessions_valid_from: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # older sign-ins are refused
+    prefs: Mapped[dict] = mapped_column(JSONB, default=dict)  # theme, time zone, formats, notification choices
     locked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     __table_args__ = (CheckConstraint(in_list("system_role", SYSTEM_ROLES), name="ck_users_role"),)
@@ -89,6 +98,7 @@ class AccessRequest(Base):
     user_id: Mapped[uuid.UUID] = fk("users.id", ondelete="CASCADE")
     project_id: Mapped[uuid.UUID] = fk("projects.id", ondelete="CASCADE", index=True)
     level: Mapped[str] = mapped_column(String(20))
+    reason: Mapped[str] = mapped_column(String(500), default="")
     status: Mapped[str] = mapped_column(String(20), default="pending")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     decided_by: Mapped[uuid.UUID | None] = fk("users.id", nullable=True)

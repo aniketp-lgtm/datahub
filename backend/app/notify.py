@@ -4,12 +4,20 @@ import uuid
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from . import prefs
 from .models import GroupManager, Notification, Project, ProjectAccess, User
 
 
 def send(db: Session, user_ids, kind: str, title: str, body: str = "", link: str = "", skip=None) -> None:
-    """Adds notifications to the current transaction (the caller commits)."""
-    for uid in {u for u in user_ids if u is not None and u != skip}:
+    """Adds notifications to the current transaction (the caller commits).
+    People who switched this category off in Settings are skipped; security notices cannot be switched off."""
+    ids = {u for u in user_ids if u is not None and u != skip}
+    category = prefs.category_of(kind)
+    if ids and category != "security":
+        off = {r.id for r in db.execute(select(User.id).where(User.id.in_(ids),
+               User.prefs[("notify_" + category)].astext == "false"))}
+        ids -= off
+    for uid in ids:
         db.add(Notification(user_id=uid, kind=kind, title=title[:300], body=body[:500], link=link[:300]))
 
 

@@ -133,11 +133,11 @@ def request_access(body: AccessRequestIn, user: User = Depends(current_user), db
     if db.scalar(select(AccessRequest).where(AccessRequest.user_id == user.id, AccessRequest.project_id == project.id,
                                              AccessRequest.status == "pending")):
         raise HTTPException(409, "You already have a pending request for this project")
-    req = AccessRequest(user_id=user.id, project_id=project.id, level=body.level)
+    req = AccessRequest(user_id=user.id, project_id=project.id, level=body.level, reason=body.reason.strip())
     db.add(req)
     audit.log(db, user, "Access requested", project_id=project.id, detail=body.level)
     notify.send(db, notify.deciders(db, project), "request", f"{user.name} asks for {WORDS[body.level]} access to {project.name}",
-                "Approve or decline it on the Access page.", f"/access?project={project.id}", skip=user.id)
+                (f"Reason: {body.reason.strip()} " if body.reason.strip() else "") + "Approve or decline it on the Access page.", f"/access?project={project.id}", skip=user.id)
     try:
         db.commit()
     except IntegrityError:  # two clicks at once
@@ -150,6 +150,7 @@ def list_requests(user: User = Depends(current_user), db: Session = Depends(get_
     """Pending requests the user can decide, plus the user's own requests."""
     def row(r: AccessRequest, p: Project, u: User):
         return {"id": r.id, "project": {"id": p.id, "name": p.name}, "level": r.level, "status": r.status,
+                "reason": r.reason, "decided_at": r.decided_at,
                 "created_at": r.created_at,
                 "user": {"id": u.id, "name": u.name, "email": u.email, "department": u.department}}
     base = select(AccessRequest, Project, User).join(Project, Project.id == AccessRequest.project_id).join(
