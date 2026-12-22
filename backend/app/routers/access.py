@@ -136,8 +136,12 @@ def request_access(body: AccessRequestIn, user: User = Depends(current_user), db
     req = AccessRequest(user_id=user.id, project_id=project.id, level=body.level, reason=body.reason.strip())
     db.add(req)
     audit.log(db, user, "Access requested", project_id=project.id, detail=body.level)
-    notify.send(db, notify.deciders(db, project), "request", f"{user.name} asks for {WORDS[body.level]} access to {project.name}",
+    # the people who decide it, plus every administrator (who can decide anything), and a receipt for the sender
+    admins = list(db.scalars(select(User.id).where(User.system_role == "admin", User.is_active)))
+    notify.send(db, [*notify.deciders(db, project), *admins], "request", f"{user.name} asks for {WORDS[body.level]} access to {project.name}",
                 (f"Reason: {body.reason.strip()} " if body.reason.strip() else "") + "Approve or decline it on the Access page.", f"/access?project={project.id}", skip=user.id)
+    notify.send(db, [user.id], "request", f"You asked for {WORDS[body.level]} access to {project.name}",
+                "It is waiting for a project manager or manager to decide. You will be told the answer here.", "/")
     try:
         db.commit()
     except IntegrityError:  # two clicks at once

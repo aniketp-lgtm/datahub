@@ -78,6 +78,8 @@ def create_request(body: RequestIn, user: User = Depends(current_user), db: Sess
     notify.send(db, dl.approver_ids(db, project, stage, user.id), "request",
                 f"{user.name} asks to download {len(file_ids)} {'file' if len(file_ids) == 1 else 'files'}",
                 f"{project.name}: {body.reason.strip()[:200]}", "/downloads")
+    notify.send(db, [user.id], "request", f"You asked to download {len(file_ids)} {'file' if len(file_ids) == 1 else 'files'} from {project.name}",
+                f"It is waiting for the {dl.STAGE_LABEL[stage].lower()}. Each step will be reported here.", "/downloads")
     db.commit()
     return {"id": req.id, "files": len(file_ids), "already_covered": skipped, "first_step": stage}
 

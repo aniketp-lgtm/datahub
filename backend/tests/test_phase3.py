@@ -58,9 +58,9 @@ def test_notifications_for_access_events(w):
     rid = w.outsider.post("/api/access-requests", json={"project_id": w.p1, "level": "view"}).json()["id"]
     want = "Outsider asks for View access to Alpha"
     assert want in titles(w.pm, True) and want in titles(w.mgr, True)
-    assert want not in titles(w.admin) and want not in titles(w.emp) and want not in titles(w.mgr2)
+    assert want in titles(w.admin) and want not in titles(w.emp) and want not in titles(w.mgr2)
     w.pm.post(f"/api/access-requests/{rid}/approve")
-    assert titles(w.outsider, True) == ["Your request for Alpha was approved"]
+    assert titles(w.outsider, True) == ["Your request for Alpha was approved", "You asked for View access to Alpha"]
     w.grant(w.pm, "outsider", "upload")
     w.revoke(w.pm, "outsider")
     assert titles(w.outsider, True)[:2] == ["Your access to Alpha was removed", "Your access to Alpha is now Upload"]
@@ -69,11 +69,11 @@ def test_notifications_for_access_events(w):
     assert titles(w.pm) == [t for t in titles(w.pm) if "Pm" not in t]         # nobody is told about their own action
     # read state
     n = w.outsider.get("/api/notifications").json()
-    assert n["unread"] == 3
+    assert n["unread"] == 4
     w.outsider.post(f"/api/notifications/{n['items'][0]['id']}/read")
-    assert w.outsider.get("/api/notifications/count").json() == {"unread": 2}
+    assert w.outsider.get("/api/notifications/count").json() == {"unread": 3}
     w.emp.post(f"/api/notifications/{n['items'][1]['id']}/read")            # someone else's: no effect
-    assert w.outsider.get("/api/notifications/count").json() == {"unread": 2}
+    assert w.outsider.get("/api/notifications/count").json() == {"unread": 3}
     w.outsider.post("/api/notifications/read")
     assert w.outsider.get("/api/notifications/count").json() == {"unread": 0}
 

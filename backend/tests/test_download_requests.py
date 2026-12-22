@@ -158,3 +158,21 @@ def test_cancel_revoke_and_expiry(w):
         db.commit()
     assert can_dl(w.emp, b) == 403
     assert w.emp.get("/api/download-requests/count").json() == {"waiting": 0}
+
+
+def titles(c):
+    return [n["title"] for n in c.get("/api/notifications").json()["items"]]
+
+
+def test_requests_show_up_in_notifications(w):
+    a = files(w, 1)[0]
+    ask(w.emp, w, [a])
+    assert any(t.startswith("You asked to download 1 file") for t in titles(w.emp))          # a receipt for the sender
+    assert any("asks to download 1 file" in t for t in titles(w.pm))                          # the first approver
+    assert not any("asks to download" in t for t in titles(w.mgr) + titles(w.admin))          # later steps are told when it reaches them
+    # an access request reaches the deciders, every administrator, and leaves a receipt
+    r = w.outsider.post("/api/access-requests", json={"project_id": w.p1, "level": "view", "reason": "need it"})
+    assert r.status_code == 201
+    assert any("You asked for" in t for t in titles(w.outsider))
+    for who in (w.pm, w.mgr, w.admin):
+        assert any(t.startswith("outsider") or "asks for" in t for t in titles(who)), who
