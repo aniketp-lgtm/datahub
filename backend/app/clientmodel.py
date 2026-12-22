@@ -554,10 +554,11 @@ def suggest(columns: list[dict], samples: dict[int, list[str]], variables: list[
 
 
 def map_file(db: Session, f: File, data: bytes | None = None) -> None:
-    """(Re)computes the mapping of one spreadsheet. Without a published model there is nothing to map."""
-    db.execute(delete(FileMapping).where(FileMapping.file_id == f.id))
+    """(Re)computes the mapping of one spreadsheet. Without a published model there is nothing to map.
+    If the file cannot be read (for example it is gone from temporary storage) the earlier result is kept."""
     model = current(db, f.project_id)
     if model is None or f.file_type != "spreadsheet" or f.status != "ready" or f.deleted_at is not None:
+        db.execute(delete(FileMapping).where(FileMapping.file_id == f.id))
         return
     try:
         if data is None:
@@ -566,6 +567,7 @@ def map_file(db: Session, f: File, data: bytes | None = None) -> None:
         sheets = parse_sheets(f.name, data)
     except Exception:
         return
+    db.execute(delete(FileMapping).where(FileMapping.file_id == f.id))
     variables = {v["name"]: v for v in model.variables}
     learned = dict(db.execute(select(ColumnAlias.column_norm, ColumnAlias.variable)
                               .where(ColumnAlias.project_id == f.project_id)).all())

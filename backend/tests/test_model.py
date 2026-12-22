@@ -291,3 +291,21 @@ def test_search_uses_automatic_matches_and_waits_for_approval_on_doubtful_ones(w
     fid = w.emp.get(f"/api/files?project_id={w.p1}").json()["items"][0]["id"]
     w.pm.put(f"/api/files/{fid}/mapping", json={"columns": {"state": "status"}})
     assert [o["count"] for o in status()] == [2, 1]
+
+
+def test_a_file_missing_from_storage_is_reported_and_keeps_its_matches(w, monkeypatch):
+    from app import records
+    publish(w.pm, w)
+    fid = w.upload(w.emp, name="s.csv", content=csv([["id", "Full name"], [1, "Ada"], [2, "Ben"], [3, "Cy"]])).json()["id"]
+    url = f"/api/projects/{w.p1}/records"
+    assert w.emp.post(url, json={}).json()["total"] == 3
+    records._cache.clear()
+
+    class Gone:
+        def open(self, key):
+            raise FileNotFoundError(key)
+    monkeypatch.setattr(records, "get_storage", lambda: Gone())
+    monkeypatch.setattr(cm, "get_storage", lambda: Gone())
+    out = w.emp.post(url, json={}).json()
+    assert out["total"] == 0 and [f["name"] for f in out["files"]["unreadable"]] == ["s.csv"] and out["files"]["searched"] == 0
+    assert w.emp.get(f"/api/files/{fid}/mapping").json() is not None        # the earlier result is not thrown away

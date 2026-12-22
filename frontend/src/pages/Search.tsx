@@ -9,7 +9,7 @@ type Result = { file_id: string; file: string; sheet: string; row: number; value
 type Found = {
   model: { version_no: number } | null; project: { id: string; name: string; can_manage: boolean };
   facets: Facet[]; columns: string[]; labels: Record<string, string>; total: number; records_searched: number; page: number; page_size: number; results: Result[];
-  files: { searched: number; needs_review: { id: string; name: string }[]; not_checked: number; too_many: number };
+  files: { searched: number; unreadable: { id: string; name: string }[]; needs_review: { id: string; name: string }[]; not_checked: number; too_many: number };
 };
 type Filters = Record<string, any>;
 
@@ -153,6 +153,7 @@ export default function Search() {
             <section className="stack" aria-live="polite">
               <div className="small">{found.total.toLocaleString()} {found.total === 1 ? "record" : "records"} match · searched {found.records_searched.toLocaleString()} rows in {found.files.searched} {found.files.searched === 1 ? "spreadsheet" : "spreadsheets"}{busy && " · updating…"}</div>
               {found.files.needs_review.length > 0 && <div className="banner">{found.files.needs_review.length} {found.files.needs_review.length === 1 ? "spreadsheet has" : "spreadsheets have"} columns waiting for approval or with no match; they cannot be filtered until you approve them. Open the file to do that. {found.files.needs_review.slice(0, 3).map((f, i) => <span key={f.id}>{i ? ", " : " "}<Link to={`/files/${f.id}`}>{f.name}</Link></span>)}{found.files.needs_review.length > 3 && " …"}</div>}
+              {found.files.unreadable.length > 0 && <div className="banner">{found.files.unreadable.length} {found.files.unreadable.length === 1 ? "spreadsheet" : "spreadsheets"} could not be read from storage, so {found.files.unreadable.length === 1 ? "it is" : "they are"} left out: {found.files.unreadable.slice(0, 3).map((f) => f.name).join(", ")}. On this test setup files are cleared whenever the service restarts or redeploys; upload {found.files.unreadable.length === 1 ? "it" : "them"} again.</div>}
               {found.files.too_many > 0 && <div className="banner">Only the {found.files.searched} most recently changed spreadsheets are searched; {found.files.too_many} older {found.files.too_many === 1 ? "one is" : "ones are"} left out.</div>}
               {found.total === 0 ? <div className="card empty">{found.files.searched === 0 ? "No spreadsheets in this project are matched to the model yet. Upload spreadsheets, or open one to match its columns." : "No records match. Remove a filter to widen the search."}</div> : (
                 <div className="card scroll"><table>

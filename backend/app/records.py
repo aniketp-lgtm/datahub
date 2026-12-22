@@ -127,11 +127,12 @@ def search(db: Session, project_id, q: str, filters: dict, page: int, page_size:
     skipped = [f for f in files if f.id not in maps]
     q = q.strip().casefold()
     counts = {n: {} for n, v in variables.items() if v["type"] == "choice"}
-    hits, total_rows = [], 0
+    hits, total_rows, unreadable = [], 0, []
     for f in usable[:MAX_FILES]:
         try:
             rows = _load(f, maps[f.id])
         except Exception:
+            unreadable.append({"id": f.id, "name": f.name})
             continue
         for r in rows:
             total_rows += 1
@@ -160,5 +161,5 @@ def search(db: Session, project_id, q: str, filters: dict, page: int, page_size:
             "labels": {n: variables[n]["label"] or n for n in shown},
             "total": len(hits), "records_searched": total_rows, "page": page, "page_size": page_size,
             "results": results,
-            "files": {"searched": min(len(usable), MAX_FILES), "needs_review": [{"id": f.id, "name": f.name} for f in review],
+            "files": {"searched": min(len(usable), MAX_FILES) - len(unreadable), "unreadable": unreadable, "needs_review": [{"id": f.id, "name": f.name} for f in review],
                       "not_checked": len(skipped), "too_many": max(0, len(usable) - MAX_FILES)}}
