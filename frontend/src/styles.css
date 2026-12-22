@@ -533,3 +533,4 @@ kbd{font:600 12px var(--mono,monospace);background:var(--surface-2);border:1px s
 .xp.flat{grid-template-columns:minmax(0,1fr)}
 .xp-row.flat{grid-template-columns:minmax(200px,3fr) 1.3fr 1.1fr .9fr 1.2fr 1.2fr}
 @media (max-width:900px){.xp-row.flat>span:nth-child(n+3){display:none}.xp-row.flat>span:nth-child(2){display:none}}
+.xp-row.item.cur{outline:1px dotted var(--accent);outline-offset:-2px}

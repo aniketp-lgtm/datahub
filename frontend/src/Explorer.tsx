@@ -22,7 +22,7 @@ const keyOf = (kind: string, id: string) => (kind === "folder" ? "d:" : "f:") + 
 const ref = (e: Entry): ItemRef => ({ kind: e.kind, id: e.id });
 const names = (list: Entry[]) => list.slice(0, 6).map((e) => `“${e.name}”`).join(", ") + (list.length > 6 ? ` and ${list.length - 6} more` : "");
 const plural = (n: number, one: string, many = one + "s") => `${n} ${n === 1 ? one : many}`;
-const SHORTCUTS: [string, string][] = [["Ctrl+A", "Select all shown"], ["Esc", "Clear selection / close"], ["F2", "Rename"], ["Delete", "Move to the trash"], ["Ctrl+C / Ctrl+X / Ctrl+V", "Copy, cut, paste"], ["Enter", "Open"], ["Backspace", "Up one folder"], ["Ctrl+F", "Search"], ["Shift+click / Ctrl+click", "Select a range / add to selection"], ["?", "This list"]];
+const SHORTCUTS: [string, string][] = [["↑ / ↓", "Move the selection (← / → in grid view)"], ["Shift+↑ / ↓", "Extend the selection"], ["Ctrl+↑ / ↓, then Space", "Move without selecting, then add or remove an item"], ["Home / End / PageUp / PageDown", "Jump (add Shift to select the range)"], ["Type letters", "Jump to the item that starts with them"], ["Ctrl+A", "Select all shown"], ["Ctrl+I", "Invert selection"], ["Ctrl+Shift+N", "New folder"], ["Alt+Enter", "Properties"], ["F5", "Refresh"], ["Esc", "Clear selection / close"], ["F2", "Rename"], ["Delete", "Move to the trash"], ["Ctrl+C / Ctrl+X / Ctrl+V", "Copy, cut, paste"], ["Enter", "Open"], ["Backspace", "Up one folder"], ["Ctrl+F", "Search"], ["Shift+click / Ctrl+click", "Select a range / add to selection"], ["?", "This list"]];
 
 export default function Explorer(p: Props) {
   const { toast, confirm, ask } = useApp();
@@ -34,6 +34,8 @@ export default function Explorer(p: Props) {
   const [view, setView] = useState<"list" | "grid">(() => (localStorage.getItem("dh-view") === "grid" ? "grid" : "list"));
   const [sel, setSel] = useState<Set<string>>(new Set());
   const [anchor, setAnchor] = useState<string | null>(null);
+  const [cursor, setCursor] = useState<string | null>(null); // the item the keyboard is on
+  const typed = useRef({ text: "", at: 0 });
   const [menu, setMenu] = useState<{ x: number; y: number; target: string | null } | null>(null);
   const [renaming, setRenaming] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
@@ -59,7 +61,7 @@ export default function Explorer(p: Props) {
   const one = chosen.length === 1 ? chosen[0] : null;
 
   // The selection never reaches past what is on screen: it clears when the folder, the filters or the data change.
-  useEffect(() => { setSel(new Set()); setAnchor(null); setRenaming(null); setMenu(null); }, [folderId, p.searching, project?.id]);
+  useEffect(() => { setSel(new Set()); setAnchor(null); setCursor(null); setRenaming(null); setMenu(null); }, [folderId, p.searching, project?.id]);
   useEffect(() => setSel((s) => { const keep = new Set([...s].filter((k) => byKey.has(k))); return keep.size === s.size ? s : keep; }), [byKey]);
 
   const can = {
@@ -71,6 +73,7 @@ export default function Explorer(p: Props) {
   const allow = (fn: (e: Entry) => boolean) => chosen.length > 0 && chosen.every(fn);
 
   const select = (e: Entry, ev: { ctrlKey: boolean; metaKey: boolean; shiftKey: boolean }) => {
+    setCursor(e.key);
     if (ev.shiftKey && anchor) {
       const a = entries.findIndex((x) => x.key === anchor), b = entries.findIndex((x) => x.key === e.key);
       if (a >= 0 && b >= 0) { setSel(new Set(entries.slice(Math.min(a, b), Math.max(a, b) + 1).map((x) => x.key))); return; }
@@ -155,6 +158,43 @@ export default function Explorer(p: Props) {
     setSel(new Set([...children.map((f) => keyOf("folder", f.id)), ...ids.map((i) => keyOf("file", i))]));
     toast(`Selected everything in this ${p.searching ? "search" : "folder"} (${plural(ids.length + children.length, "item")})`);
   });
+  // Moves the keyboard position like Windows Explorer: plain arrows select one item, Shift extends the range,
+  // Ctrl moves without changing the selection (Space then toggles the item), Ctrl+Shift extends and keeps the rest.
+  const columns = () => {
+    if (view !== "grid" || !box.current) return 1;
+    const els = Array.from(box.current.querySelectorAll<HTMLElement>(".xp-row.item"));
+    return Math.max(1, els.filter((el) => el.offsetTop === els[0]?.offsetTop).length);
+  };
+  const moveTo = (i: number, ev: { shiftKey: boolean; ctrlKey: boolean; metaKey: boolean }) => {
+    if (!entries.length) return;
+    const at = Math.max(0, Math.min(entries.length - 1, i)), e = entries[at];
+    const mod = ev.ctrlKey || ev.metaKey;
+    setCursor(e.key);
+    if (ev.shiftKey) {
+      const from = Math.max(0, entries.findIndex((x) => x.key === (anchor ?? cursor ?? e.key)));
+      const range = entries.slice(Math.min(from, at), Math.max(from, at) + 1).map((x) => x.key);
+      setSel(mod ? new Set([...sel, ...range]) : new Set(range));
+      if (!anchor) setAnchor(entries[from].key);
+    } else if (!mod) { setSel(new Set([e.key])); setAnchor(e.key); }
+    window.requestAnimationFrame(() => box.current?.querySelector(`[data-key="${e.key}"]`)?.scrollIntoView({ block: "nearest" }));
+  };
+  const navKey = (ev: KeyboardEvent): boolean => {
+    const cur = cursor ? entries.findIndex((x) => x.key === cursor) : -1;
+    const cols = columns(), page = Math.max(1, Math.floor((box.current?.clientHeight ?? 400) / 46)) * cols;
+    let to: number | null = null;
+    if (ev.key === "ArrowDown") to = cur < 0 ? 0 : cur + cols;
+    else if (ev.key === "ArrowUp") to = cur < 0 ? entries.length - 1 : cur - cols;
+    else if (ev.key === "ArrowRight" && view === "grid") to = cur < 0 ? 0 : cur + 1;
+    else if (ev.key === "ArrowLeft" && view === "grid") to = cur < 0 ? entries.length - 1 : cur - 1;
+    else if (ev.key === "Home") to = 0;
+    else if (ev.key === "End") to = entries.length - 1;
+    else if (ev.key === "PageDown") to = cur < 0 ? 0 : cur + page;
+    else if (ev.key === "PageUp") to = cur < 0 ? entries.length - 1 : cur - page;
+    if (to === null) return false;
+    ev.preventDefault();
+    moveTo(to, ev);
+    return true;
+  };
   const shown = new Set(entries.map((e) => e.key));
   const hiddenSelected = [...sel].filter((k) => !shown.has(k)).length;
 
@@ -164,7 +204,14 @@ export default function Explorer(p: Props) {
       const t = ev.target as HTMLElement;
       if (t.closest("input, textarea, select, [contenteditable]") || document.querySelector("dialog[open]")) { return; }
       const mod = ev.ctrlKey || ev.metaKey, k = ev.key.toLowerCase();
-      if (mod && k === "a") { ev.preventDefault(); selectAllShown(); }
+      if (!ev.altKey && navKey(ev)) return;
+      if (ev.altKey && ev.key === "ArrowUp") { const cur = folders.find((f) => f.id === folderId); if (cur) { ev.preventDefault(); p.go(cur.parent_id); } }
+      else if (mod && ev.shiftKey && k === "n") { ev.preventDefault(); newFolder(); }
+      else if (ev.altKey && ev.key === "Enter") { if (one) { ev.preventDefault(); setDetails(true); } }
+      else if (mod && k === "i") { ev.preventDefault(); setSel(new Set(entries.filter((e) => !sel.has(e.key)).map((e) => e.key))); }
+      else if (ev.key === " " && cursor && byKey.has(cursor)) { ev.preventDefault(); setSel((s) => { const n = new Set(s); n.has(cursor) ? n.delete(cursor) : n.add(cursor); return n; }); setAnchor(cursor); }
+      else if (ev.key === "F5") { ev.preventDefault(); p.reload(); }
+      else if (mod && k === "a") { ev.preventDefault(); selectAllShown(); }
       else if (mod && k === "c") { if (sel.size) { ev.preventDefault(); copyToClip("copy"); } }
       else if (mod && k === "x") { if (sel.size) { ev.preventDefault(); copyToClip("cut"); } }
       else if (mod && k === "v") { if (clipboard) { ev.preventDefault(); paste(); } }
@@ -173,6 +220,13 @@ export default function Explorer(p: Props) {
       else if (ev.key === "Delete") { if (sel.size) { ev.preventDefault(); remove(); } }
       else if (ev.key === "Enter") { if (one) { ev.preventDefault(); open(one); } }
       else if (ev.key === "Backspace") { const cur = folders.find((f) => f.id === folderId); if (cur) { ev.preventDefault(); p.go(cur.parent_id); } }
+      else if (ev.key.length === 1 && !mod && !ev.altKey && ev.key !== "?") {
+        // typing a few letters jumps to the item that starts with them
+        const now = Date.now(), t = typed.current;
+        t.text = now - t.at > 900 ? ev.key.toLowerCase() : t.text + ev.key.toLowerCase(); t.at = now;
+        const at = entries.findIndex((x) => x.name.toLowerCase().startsWith(t.text));
+        if (at >= 0) moveTo(at, { shiftKey: false, ctrlKey: false, metaKey: false });
+      }
       else if (ev.key === "Escape") { if (menu) setMenu(null); else if (help) setHelp(false); else setSel(new Set()); }
       else if (ev.key === "?") setHelp((h) => !h);
     };
@@ -310,7 +364,7 @@ export default function Explorer(p: Props) {
                     onBlur={() => commitRename(e)} onKeyDown={(x) => { if (x.key === "Enter") x.currentTarget.blur(); if (x.key === "Escape") { x.stopPropagation(); setRenaming(null); } }} />
                 : <span className="xp-name" title={e.name}>{e.name}{e.file?.status === "processing" && <> <span className="pill warn">Processing</span></>}{e.file?.status === "rejected" && <> <span className="pill bad">Rejected</span></>}{e.file?.linked && <> <span className="pill">Google Sheet</span></>}</span>;
               return (
-                <div key={e.key} role="option" aria-selected={on} className={"xp-row item" + (flat ? " flat" : "") + (on ? " sel" : "") + (dropOn === e.id ? " drop" : "")} draggable={renaming !== e.key}
+                <div key={e.key} role="option" aria-selected={on} data-key={e.key} className={"xp-row item" + (flat ? " flat" : "") + (cursor === e.key ? " cur" : "") + (on ? " sel" : "") + (dropOn === e.id ? " drop" : "")} draggable={renaming !== e.key}
                   onClick={(ev) => { ev.stopPropagation(); select(e, ev); }} onDoubleClick={() => open(e)} onContextMenu={(ev) => context(ev, e)}
                   onDragStart={(ev) => dragStart(ev, e)} {...(e.kind === "folder" ? dropTarget(e.id) : {})}>
                   <span className="xp-cell name">{icon}{label}</span>
