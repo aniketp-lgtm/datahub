@@ -35,6 +35,7 @@ def file_out(f: File, *, can_edit: bool = False) -> dict:
             "deleted_at": f.deleted_at, "uploader": {"id": f.uploader.id, "name": f.uploader.name},
             "project": {"id": f.project_id, "name": f.project.name}, "tags": [t.name for t in f.tags],
             "folder_id": f.folder_id, "linked": f.link is not None,
+            "updated_by": (f.editor or f.uploader).name,
             "can_edit": can_edit}
 
 
@@ -57,7 +58,7 @@ def _folder_in(db: Session, project_id: uuid.UUID, folder_id: uuid.UUID | None) 
     if folder_id is None:
         return None
     folder = db.get(Folder, folder_id)
-    if folder is None or folder.project_id != project_id:
+    if folder is None or folder.project_id != project_id or folder.deleted_at is not None:
         raise HTTPException(400, "That folder is not in this project")
     return folder.id
 
@@ -200,6 +201,7 @@ def list_files(
     date_from: date | None = None, date_to: date | None = None, tag: str = "",
     min_size: int | None = Query(None, ge=0), max_size: int | None = Query(None, ge=0),
     folder: str = "", sort: str = "uploaded", order: str = "desc", page: int = Query(1, ge=1), page_size: int = Query(25, ge=1, le=100),
+    ids_only: bool = False,
     user: User = Depends(current_user), db: Session = Depends(get_db),
 ):
     """Search and browse. Results never leave the projects the user can see."""
@@ -242,6 +244,8 @@ def list_files(
         snippet = func.ts_headline("english", func.left(func.coalesce(File.extracted_text, ""), 50000), tsq,
                                    "MaxWords=18, MinWords=8, StartSel=[[, StopSel=]], MaxFragments=1")
     total = db.scalar(select(func.count()).select_from(File).where(*cond))
+    if ids_only:  # "select everything in this folder": the ids of all matches, not only this page
+        return {"ids": list(db.scalars(select(File.id).where(*cond).limit(5000))), "total": total}
     col = SORTS.get(sort, File.uploaded_at)
     direction = col.asc() if order == "asc" else col.desc()
     stmt = select(File, snippet if snippet is not None else func.cast(None, File.name.type)).where(*cond)
@@ -282,16 +286,42 @@ def my_processing(user: User = Depends(current_user), db: Session = Depends(get_
 
 @router.get("/trash")
 def list_trash(user: User = Depends(current_user), db: Session = Depends(get_db)):
-    """Trashed files in projects where the user is level 2+, plus their own."""
-    cond = [File.deleted_at.is_not(None), File.project_id.in_(perm.visible_project_ids(db, user)),
-            or_(File.project_id.in_(perm.managed_project_ids(db, user)), File.uploaded_by == user.id)]
+    """What is in the trash, with where it was and who deleted it. Files deleted together with a folder are
+    listed under that folder: restoring the folder brings them back."""
+    from .explorer import path_of
+    managed = perm.managed_project_ids(db, user)
+    cond = [File.deleted_at.is_not(None), File.trash_batch.is_(None), File.project_id.in_(perm.visible_project_ids(db, user)),
+            or_(File.project_id.in_(managed), File.uploaded_by == user.id)]
     days = get_settings().trash_days
+    names = {}
+
+    def who(uid):
+        if uid and uid not in names:
+            u = db.get(User, uid)
+            names[uid] = u.name if u else ""
+        return names.get(uid, "")
     items = []
     for f in db.scalars(select(File).where(*cond).order_by(File.deleted_at.desc())):
         item = file_out(f, can_edit=_can_edit(db, user, f))
         item["purge_after"] = f.deleted_at + timedelta(days=days)
+        item["deleted_by"] = who(f.deleted_by)
+        item["location"] = path_of(db, f.project, f.folder_id)
         items.append(item)
-    return {"items": items, "trash_days": days, "can_purge": user.system_role == "admin"}
+    folders = []
+    roots = db.scalars(select(Folder).where(Folder.deleted_at.is_not(None), Folder.project_id.in_(managed))
+                       .order_by(Folder.deleted_at.desc()))
+    for fo in roots:
+        parent = db.get(Folder, fo.parent_id) if fo.parent_id else None
+        if parent is not None and parent.deleted_at is not None and parent.trash_batch == fo.trash_batch:
+            continue  # inside a deleted folder: it comes back with that one
+        project = db.get(Project, fo.project_id)
+        n_files = db.scalar(select(func.count()).select_from(File).where(File.trash_batch == fo.trash_batch)) or 0
+        n_folders = (db.scalar(select(func.count()).select_from(Folder).where(Folder.trash_batch == fo.trash_batch)) or 1) - 1
+        folders.append({"id": fo.id, "name": fo.name, "project": {"id": project.id, "name": project.name},
+                        "location": path_of(db, project, fo.parent_id), "deleted_at": fo.deleted_at,
+                        "deleted_by": who(fo.deleted_by), "files": n_files, "folders": n_folders,
+                        "purge_after": fo.deleted_at + timedelta(days=days)})
+    return {"items": items, "folders": folders, "trash_days": days, "can_purge": user.system_role == "admin"}
 
 
 @router.get("/files/raw/{token}")
@@ -363,19 +393,22 @@ def update_file(file_id: uuid.UUID, body: FileUpdate, user: User = Depends(curre
     f = _get_file(db, user, file_id)
     if not _can_edit(db, user, f):
         raise perm.forbidden()
+    from .explorer import rename_file
     if body.name is not None and body.name.strip() != f.name:
-        new = body.name.strip()
-        if file_type_for(new) != f.file_type:
-            raise HTTPException(400, "The file extension cannot change")
-        audit.log(db, user, "File renamed", project_id=f.project_id, file_id=f.id, detail=f"{f.name} → {new}")
-        f.name = new
+        rename_file(db, user, f, body.name)
     if "folder_id" in body.model_fields_set and body.folder_id != f.folder_id:
-        f.folder_id = _folder_in(db, f.project_id, body.folder_id)
+        dest = _folder_in(db, f.project_id, body.folder_id)
+        if db.scalar(select(File.id).where(
+                File.project_id == f.project_id, func.lower(File.name) == f.name.lower(), File.id != f.id,
+                File.deleted_at.is_(None), File.status != "rejected",
+                File.folder_id == dest if dest else File.folder_id.is_(None))) is not None:
+            raise HTTPException(409, f"“{f.name}” already exists in that folder")
+        f.folder_id = dest
         audit.log(db, user, "File moved", project_id=f.project_id, file_id=f.id, detail=f.name)
     if body.tags is not None:
         _set_tags(db, f, body.tags)
         audit.log(db, user, "Tags changed", project_id=f.project_id, file_id=f.id, detail=f.name)
-    f.updated_at = now()
+    f.updated_at, f.updated_by = now(), user.id
     db.commit()
     return file_out(f, can_edit=True)
 
@@ -387,7 +420,7 @@ def trash_file(file_id: uuid.UUID, user: User = Depends(current_user), db: Sessi
         audit.log(db, user, "Refused: delete", project_id=f.project_id, file_id=f.id, detail=f.name)
         db.commit()
         raise perm.forbidden()
-    f.deleted_at, f.deleted_by = now(), user.id
+    f.deleted_at, f.deleted_by, f.trash_batch = now(), user.id, None
     db.execute(update(DuplicateFinding).where(
         DuplicateFinding.status == "open",
         or_(DuplicateFinding.file_id == f.id, DuplicateFinding.other_file_id == f.id)
@@ -408,7 +441,9 @@ def restore_file(file_id: uuid.UUID, user: User = Depends(current_user), db: Ses
                                         File.deleted_at.is_(None), File.status != "rejected"))
     if same is not None:
         raise HTTPException(409, f"The same content is now in the project as “{same.name}”, so this cannot be restored.")
-    f.deleted_at = f.deleted_by = None
+    f.deleted_at = f.deleted_by = f.trash_batch = None
+    if f.folder_id is not None and db.get(Folder, f.folder_id).deleted_at is not None:
+        f.folder_id = None  # the folder it was in is in the trash: the file comes back at the top level
     audit.log(db, user, "File restored", project_id=f.project_id, file_id=f.id, detail=f.name)
     db.commit()
     return {"ok": True}

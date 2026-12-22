@@ -3,7 +3,7 @@ import uuid
 from datetime import datetime, timezone
 
 from sqlalchemy import (BigInteger, Boolean, CheckConstraint, Computed, DateTime, ForeignKey, Index, Integer,
-                        String, Text, UniqueConstraint)
+                        String, Text, UniqueConstraint, text)
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB, TSVECTOR, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -121,6 +121,12 @@ class Folder(Base):
     parent_id: Mapped[uuid.UUID | None] = fk("folders.id", nullable=True, ondelete="CASCADE")
     name: Mapped[str] = mapped_column(String(200))
     created_by: Mapped[uuid.UUID | None] = fk("users.id", nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, server_default=text("now()"))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, server_default=text("now()"))
+    updated_by: Mapped[uuid.UUID | None] = fk("users.id", nullable=True)
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    deleted_by: Mapped[uuid.UUID | None] = fk("users.id", nullable=True)
+    trash_batch: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), index=True)  # items deleted together
 
 
 class File(Base):
@@ -143,12 +149,15 @@ class File(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     deleted_by: Mapped[uuid.UUID | None] = fk("users.id", nullable=True)
+    updated_by: Mapped[uuid.UUID | None] = fk("users.id", nullable=True)
+    trash_batch: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), index=True)  # deleted with a folder
     extracted_text: Mapped[str | None] = mapped_column(Text)
     text_sketch = mapped_column(ARRAY(BigInteger))  # fingerprint of the text, for "similar content" checks
     search_vector = mapped_column(
         TSVECTOR, Computed("to_tsvector('english', name || ' ' || coalesce(extracted_text, ''))", persisted=True))
     project: Mapped[Project] = relationship()
     uploader: Mapped[User] = relationship(foreign_keys=[uploaded_by])
+    editor: Mapped[User | None] = relationship(foreign_keys=[updated_by])
     tags: Mapped[list["Tag"]] = relationship(secondary="file_tags", order_by="Tag.name")
     versions: Mapped[list["FileVersion"]] = relationship(order_by="FileVersion.version_no", cascade="all, delete-orphan")
     link: Mapped["SheetLink | None"] = relationship(back_populates="file", uselist=False, cascade="all, delete-orphan")

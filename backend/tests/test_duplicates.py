@@ -146,13 +146,13 @@ def test_folders(w):
     # a folder from another project is refused
     other = w.mgr2.post(f"/api/projects/{w.p2}/folders", json={"name": "Beta things"}).json()["id"]
     assert w.emp.patch(f"/api/files/{fid}", json={"folder_id": other}).status_code == 400
-    # delete rules: PM and above, and only when empty
+    # delete rules: PM and above; a folder goes to the trash with everything inside it
     assert w.emp.delete(f"/api/folders/{sub}").status_code == 403
-    assert w.pm.delete(f"/api/folders/{top}").status_code == 409
-    assert w.pm.delete(f"/api/folders/{sub}").status_code == 409
     assert w.emp.patch(f"/api/files/{fid}", json={"folder_id": top}).status_code == 200
     assert w.pm.delete(f"/api/folders/{sub}").status_code == 200
     assert w.pm.patch(f"/api/folders/{top}", json={"name": "Agreements"}).status_code == 200
     folders = w.emp2.get(f"/api/projects/{w.p1}/folders").json()
     assert [(f["name"], f["file_count"]) for f in folders] == [("Agreements", 1)]
+    assert w.emp.patch(f"/api/files/{fid}", json={"folder_id": None}).status_code == 409     # another c.docx is at the top
+    assert w.emp.patch(f"/api/files/{fid}", json={"name": "d.docx"}).status_code == 200
     assert w.emp.patch(f"/api/files/{fid}", json={"folder_id": None}).json()["folder_id"] is None

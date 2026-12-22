@@ -12,8 +12,8 @@ from sqlalchemy import select
 from . import audit
 from .config import get_settings
 from .db import SessionLocal
-from .models import File, User, now
-from .routers import access, admin, settings as settings_router, privacy as privacy_router, audit as audit_router, auth, contacts, duplicates, files, folders, model, notifications, projects, registers, sheets
+from .models import File, Folder, User, now
+from .routers import access, admin, settings as settings_router, privacy as privacy_router, audit as audit_router, auth, contacts, duplicates, explorer, files, folders, model, notifications, projects, registers, sheets
 from .security import hash_password
 
 log = logging.getLogger("datahub")
@@ -41,6 +41,10 @@ def empty_old_trash() -> None:
     with SessionLocal() as db:
         for f in db.scalars(select(File).where(File.deleted_at < cutoff)):
             files.purge(db, f, None)
+        db.flush()
+        for fo in db.scalars(select(Folder).where(Folder.deleted_at < cutoff)):
+            if db.get(Folder, fo.id) is not None:  # folders inside an earlier one are already gone
+                db.delete(fo)
         db.commit()
 
 
@@ -133,7 +137,7 @@ def public_config():
 
 
 for r in (auth.router, admin.router, projects.router, access.router, files.router, folders.router,
-          duplicates.router, contacts.router, model.router, notifications.router, registers.router, sheets.router, audit_router.router, settings_router.router, privacy_router.router):
+          duplicates.router, contacts.router, model.router, notifications.router, registers.router, sheets.router, audit_router.router, settings_router.router, privacy_router.router, explorer.router):
     app.include_router(r)
 
 # The built website (frontend/dist) is served by the same service.
