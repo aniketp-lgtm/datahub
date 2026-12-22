@@ -6,7 +6,8 @@ import { FilterToggle } from "../ui";
 type Row = { id: number; at: string; user: string; action: string; project: string | null; detail: string };
 
 export default function Audit() {
-  const { me } = useApp();
+  const { me, toast } = useApp();
+  const [exporting, setExporting] = useState(false);
   const [f, setF] = useState({ project_id: "", action: "", date_from: "", date_to: "" });
   const [page, setPage] = useState(1);
   const [showFilters, setShowFilters] = useState(false); // phones only
@@ -14,12 +15,30 @@ export default function Audit() {
   const projects = useLoad<Project[]>(() => api("/projects"), []);
   const log = useLoad<{ items: Row[]; total: number; page_size: number }>(() => api("/audit" + query({ ...f, page })), [f, page]);
   const set = (patch: Partial<typeof f>) => { setF({ ...f, ...patch }); setPage(1); };
+  const download = async () => {
+    setExporting(true);
+    try {
+      const res = await fetch("/api/audit/export" + query(f), { credentials: "same-origin" });
+      if (!res.ok) throw new Error((await res.json().catch(() => null))?.detail ?? "The export failed");
+      const blob = await res.blob();
+      const name = /filename="([^"]+)"/.exec(res.headers.get("Content-Disposition") ?? "")?.[1] ?? "audit-log.csv";
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob); a.download = name; a.click();
+      URL.revokeObjectURL(a.href);
+      toast(res.headers.get("X-Export-Truncated") === "1" ? "Exported the newest 100,000 entries. Narrow the dates to get the rest." : "Audit log exported");
+      log.reload();
+    } catch (err: any) { toast(err.message); }
+    setExporting(false);
+  };
   const pages = Math.max(1, Math.ceil((log.data?.total ?? 0) / (log.data?.page_size ?? 50)));
   return (
     <>
-      <div>
+      <div className="row between">
+        <div>
         <h1>Audit log</h1>
         <div className="sub">{me.system_role === "admin" ? "Everything that happened, including refused attempts." : "Activity in the projects you manage, including refused attempts."} Entries cannot be edited or removed.</div>
+        </div>
+        <button className="btn" disabled={exporting} onClick={download} title="Downloads what the filters below show, as a CSV file. The export is itself recorded here.">{exporting ? "Exporting…" : "Export CSV"}</button>
       </div>
       <div className="card pad row">
         <FilterToggle open={showFilters} active={Object.values(f).some(Boolean)} onToggle={() => setShowFilters(!showFilters)} label="Filters" />

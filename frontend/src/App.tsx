@@ -13,6 +13,7 @@ import Trash from "./pages/Trash";
 import Access from "./pages/Access";
 import Users from "./pages/Users";
 import Audit from "./pages/Audit";
+import Dashboard from "./pages/Dashboard";
 import Duplicates from "./pages/Duplicates";
 import Model from "./pages/Model";
 import Notifications from "./pages/Notifications";
@@ -167,6 +168,7 @@ export default function App() {
           {(canManage || dupes > 0) && item("/duplicates", "duplicates", "Duplicates", dupes)}
           {item("/trash", "trash", "Trash")}
           {canManage && <div className="sec">MANAGE</div>}
+          {canManage && item("/dashboard", "dash", "Dashboard")}
           {canManage && item("/access", "access", "Access", pending)}
           {canManage && item("/audit", "audit", "Audit log")}
           {me.system_role === "admin" && <div className="sec">ADMIN</div>}
@@ -205,6 +207,7 @@ export default function App() {
             <Route path="/notifications" element={<Notifications onChange={refreshUnread} />} />
             <Route path="/registers" element={me.system_role === "admin" ? <Registers /> : <Navigate to="/" />} />
             <Route path="/access" element={canManage ? <Access /> : <Navigate to="/" />} />
+            <Route path="/dashboard" element={canManage ? <Dashboard /> : <Navigate to="/" />} />
             <Route path="/audit" element={canManage ? <Audit /> : <Navigate to="/" />} />
             <Route path="/users" element={me.system_role === "admin" ? <Users /> : <Navigate to="/" />} />
             <Route path="*" element={<Navigate to="/" />} />

@@ -16,6 +16,7 @@ const PATHS: Record<string, ReactNode> = {
   menu: <><path d="M3.5 6h13M3.5 10h13M3.5 14h13" /></>,
   chevron: <><path d="m6 12 4-4 4 4" /></>,
   settings: <><circle cx="10" cy="10" r="2.5" /><path d="M10 3v1.8M10 15.2V17M3 10h1.8M15.2 10H17M5.05 5.05l1.27 1.27M13.68 13.68l1.27 1.27M14.95 5.05l-1.27 1.27M6.32 13.68l-1.27 1.27" /></>,
+  dash: <><path d="M4 16V9M8.5 16V4M13 16v-5M17 16V7" /></>,
   check: <><path d="m4.5 10.5 3.5 3.5 7.5-8" /></>,
   cross: <><path d="m6 6 8 8M14 6l-8 8" /></>,
   eye: <><path d="M2.5 10S5 5 10 5s7.5 5 7.5 5-2.5 5-7.5 5-7.5-5-7.5-5z" /><circle cx="10" cy="10" r="2" /></>,

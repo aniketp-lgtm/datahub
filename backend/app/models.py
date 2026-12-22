@@ -381,6 +381,18 @@ class AuditLog(Base):
     project: Mapped[Project | None] = relationship()
 
 
+class SearchHistory(Base):
+    """A person's own recent file searches, so they can run one again. Visible to nobody else."""
+    __tablename__ = "search_history"
+    id: Mapped[uuid.UUID] = pk()
+    user_id: Mapped[uuid.UUID] = fk("users.id", ondelete="CASCADE")
+    query: Mapped[str] = mapped_column(String(200))
+    project_id: Mapped[uuid.UUID | None] = fk("projects.id", nullable=True, ondelete="CASCADE")
+    uses: Mapped[int] = mapped_column(Integer, default=1)
+    last_used_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    __table_args__ = (Index("ix_search_history_user", "user_id", "last_used_at"),)
+
+
 class ConsentRecord(Base):
     """Append-only record of notices accepted and consent withdrawn."""
     __tablename__ = "consent_records"

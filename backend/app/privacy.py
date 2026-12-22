@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 
 from . import audit, contacts
 from .config import get_settings
-from .models import (AccessRequest, AuditLog, ConsentRecord, Contact, File, Notification,
+from .models import (SearchHistory, AccessRequest, AuditLog, ConsentRecord, Contact, File, Notification,
                      Project, ProjectAccess, User, now)
 from .storage import get_storage
 
@@ -72,6 +72,8 @@ def export(db: Session, user: User) -> dict:
                            for n, pid, at in uploads],
         "notifications": [{"title": n.title, "at": n.created_at.isoformat()} for n in db.scalars(
             select(Notification).where(Notification.user_id == user.id).order_by(Notification.created_at.desc()).limit(500))],
+        "search_history": [{"query": s.query, "times_used": s.uses, "last_used_at": s.last_used_at.isoformat()} for s in
+                           db.scalars(select(SearchHistory).where(SearchHistory.user_id == user.id).order_by(SearchHistory.last_used_at.desc()))],
         "activity_log": [{"at": a.at.isoformat(), "action": a.action, "detail": a.detail} for a in own_audit],
         "appears_in_contact_lists": [{"name": c.name, "email": c.email, "phone": c.phone, "company": c.company,
                                       "project": projects.get(c.project_id, "")} for c in held_as_contact],
@@ -97,6 +99,7 @@ def erase(db: Session, user: User, by: User | None) -> None:
     db.execute(delete(ProjectAccess).where(ProjectAccess.user_id == user.id))
     db.execute(delete(AccessRequest).where(AccessRequest.user_id == user.id))
     db.execute(delete(Notification).where(Notification.user_id == user.id))
+    db.execute(delete(SearchHistory).where(SearchHistory.user_id == user.id))
     # their details as a contact in spreadsheets, and their email inside audit text
     mine = list(db.scalars(select(Contact).where(func.lower(Contact.email) == old_email.lower()))) if old_email else []
     for key in {c.key for c in mine}:

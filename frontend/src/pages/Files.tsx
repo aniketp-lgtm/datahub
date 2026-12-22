@@ -15,6 +15,59 @@ function Snippet({ text }: { text: string }) {
   return <div className="snippet">…{parts.map((p, i) => (i % 2 ? <mark key={i}>{p}</mark> : p))}…</div>;
 }
 
+type Past = { id: string; query: string; uses: number };
+
+/** The search box, with the person's own recent searches below it. A search is remembered when they press
+    Enter or leave the box. Only they can see the list, and they can remove entries or clear it. */
+function SearchBox({ value, onChange, projectId }: { value: string; onChange: (v: string) => void; projectId: string | null }) {
+  const [open, setOpen] = useState(false);
+  const [past, setPast] = useState<Past[]>([]);
+  const [at, setAt] = useState(-1);
+  const saved = useRef("");
+  const wrap = useRef<HTMLDivElement>(null);
+  const load = () => api<Past[]>("/search-history" + query({ project_id: projectId })).then(setPast).catch(() => {});
+  const remember = (text: string) => {
+    const t = text.trim();
+    if (t.length < 2 || t === saved.current) return;
+    saved.current = t;
+    api("/search-history", { method: "POST", json: { query: t, project_id: projectId } }).catch(() => {});
+  };
+  useEffect(() => { saved.current = ""; setPast([]); }, [projectId]);
+  useEffect(() => {
+    const away = (e: MouseEvent) => { if (!wrap.current?.contains(e.target as Node)) setOpen(false); };
+    document.addEventListener("mousedown", away);
+    return () => document.removeEventListener("mousedown", away);
+  }, []);
+  const shown = past.filter((p) => p.query.toLowerCase().includes(value.trim().toLowerCase()) && p.query !== value).slice(0, 8);
+  const use = (p: Past) => { onChange(p.query); remember(p.query); setOpen(false); };
+  const drop = async (p: Past) => { await api(`/search-history/${p.id}`, { method: "DELETE" }).catch(() => {}); setPast((l) => l.filter((x) => x.id !== p.id)); };
+  const clear = async () => { await api("/search-history", { method: "DELETE" }).catch(() => {}); setPast([]); };
+  return (
+    <div className="sbox" ref={wrap} style={{ flex: "1 1 260px" }}>
+      <input type="search" aria-label="Search" aria-expanded={open && shown.length > 0} aria-autocomplete="list" placeholder="Search by name or by words inside the files" value={value}
+        onFocus={() => { setOpen(true); load(); }} onClick={() => setOpen(true)} onChange={(e) => { onChange(e.target.value); setAt(-1); setOpen(true); }}
+        onBlur={() => remember(value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") { if (open && at >= 0 && shown[at]) use(shown[at]); else { remember(value); setOpen(false); } }
+          else if (e.key === "ArrowDown" && shown.length) { e.preventDefault(); setOpen(true); setAt((a) => Math.min(shown.length - 1, a + 1)); }
+          else if (e.key === "ArrowUp" && shown.length) { e.preventDefault(); setAt((a) => Math.max(-1, a - 1)); }
+          else if (e.key === "Escape") setOpen(false);
+        }} />
+      {open && shown.length > 0 && (
+        <ul className="shist" role="listbox" aria-label="Recent searches">
+          <li className="small head"><span>Recent searches</span><button type="button" className="linkish" onClick={clear}>Clear all</button></li>
+          {shown.map((p, i) => (
+            <li key={p.id} role="option" aria-selected={i === at} className={i === at ? "on" : ""}>
+              <button type="button" className="use" onMouseDown={(e) => e.preventDefault()} onClick={() => use(p)}><Icon name="search" size={14} />{p.query}</button>
+              <button type="button" className="x" aria-label={`Remove “${p.query}” from your history`} onMouseDown={(e) => e.preventDefault()} onClick={() => drop(p)}>✕</button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
 export default function Files() {
   const { projectId } = useParams();
   const { toast, config, confirm, ask } = useApp();
@@ -208,7 +261,7 @@ export default function Files() {
       ))}
       <div className="card pad stack">
         <div className="row">
-          <input type="search" style={{ flex: "1 1 260px" }} aria-label="Search" placeholder="Search by name or by words inside the files" value={q} onChange={(e) => setQ(e.target.value)} />
+          <SearchBox value={q} onChange={setQ} projectId={projectId ?? null} />
           <FilterToggle open={showFilters} active={filtered} onToggle={() => setShowFilters(!showFilters)} />
           <label className={fold + " field"}>Sort by
             <select value={f.sort} onChange={(e) => set({ sort: e.target.value })}>
