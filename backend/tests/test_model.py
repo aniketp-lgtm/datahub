@@ -238,3 +238,17 @@ def test_the_header_row_is_found_below_titles_and_examples():
     t = parse_sheets("b.csv", ("Long note about the sources " + "x" * 150 + "\n,Primary Data\n"
                                ',,"e.g. Campus Type, University","e.g. City & State, Bengaluru"\nBU,,Univ,Bengaluru\n').encode())[0]
     assert t.headers[2:] == ["Campus Type", "City & State"] and len(t.rows) == 1 and t.rows[0][1][2] == "Univ"
+
+
+def test_a_file_checked_by_older_rules_is_checked_again_when_opened(w):
+    from app.db import SessionLocal
+    from app.models import FileMapping
+    publish(w.pm, w)
+    fid = w.upload(w.emp, name="s.csv", content=csv([["id", "City / Town"], [1, "Porto"], [2, "Faro"], [3, "Lisbon"]])).json()["id"]
+    with SessionLocal() as db:
+        m = db.get(FileMapping, fid)
+        m.detail = {"sheets": [{"sheet": "Sheet", "rows": 3, "columns": [{"column": "City / Town", "variable": "", "how": "none"}],
+                                "issues": [], "missing_required": []}]}   # as an older version left it
+        db.commit()
+    cols = {c["column"]: c for c in w.emp.get(f"/api/files/{fid}/mapping").json()["sheets"][0]["columns"]}
+    assert cols["City / Town"]["variable"] == "city" and cols["City / Town"]["how"] == "auto"

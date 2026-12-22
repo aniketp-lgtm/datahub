@@ -521,6 +521,7 @@ def _score(v: dict, column: str, samples: list[str]) -> tuple[float, float]:
 
 
 AUTO, ASK = 0.9, 0.62
+MATCHING = 3  # raise when the matching rules change: files are then re-checked the next time they are opened
 
 
 def suggest(columns: list[dict], samples: dict[int, list[str]], variables: list[dict], used: set[str]) -> None:
@@ -608,7 +609,7 @@ def map_file(db: Session, f: File, data: bytes | None = None) -> None:
                     "missing_required": missing})
     db.add(FileMapping(file_id=f.id, project_id=f.project_id, model_version_no=model.version_no,
                        status="needs_review" if unmapped else "mapped", unmapped=unmapped, problems=problems,
-                       detail={"sheets": out}, updated_at=now()))
+                       detail={"sheets": out, "matching": MATCHING}, updated_at=now()))
 
 
 def remap_project(project_id: uuid.UUID) -> None:

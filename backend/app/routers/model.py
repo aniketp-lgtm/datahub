@@ -188,6 +188,12 @@ def get_mapping(file_id: uuid.UUID, user: User = Depends(current_user), db: Sess
     m = db.get(FileMapping, f.id)
     if m is None:
         return None
+    if m.detail.get("matching") != cm.MATCHING:  # made by older matching rules: check the file again
+        cm.map_file(db, f)
+        db.commit()
+        m = db.get(FileMapping, f.id)
+        if m is None:
+            return None
     cur = cm.current(db, f.project_id)
     return {"status": m.status, "unmapped": m.unmapped, "problems": m.problems,
             "model_version_no": m.model_version_no, "sheets": m.detail.get("sheets", []),
