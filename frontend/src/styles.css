@@ -530,3 +530,6 @@ kbd{font:600 12px var(--mono,monospace);background:var(--surface-2);border:1px s
   .xp-row{grid-template-columns:minmax(0,1fr) auto}
   .xp-row>span:nth-child(2),.xp-row>span:nth-child(4),.xp-row>span:nth-child(5){display:none}
 }
+.xp.flat{grid-template-columns:minmax(0,1fr)}
+.xp-row.flat{grid-template-columns:minmax(200px,3fr) 1.3fr 1.1fr .9fr 1.2fr 1.2fr}
+@media (max-width:900px){.xp-row.flat>span:nth-child(n+3){display:none}.xp-row.flat>span:nth-child(2){display:none}}

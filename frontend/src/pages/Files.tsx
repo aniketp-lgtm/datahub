@@ -259,46 +259,10 @@ export default function Files() {
       </div>
 
       <Status error={list.error} loading={list.loading && !list.data} />
-      {projectId && p && (
-        <Explorer project={p} folders={all} files={list.data?.items ?? []} total={total} folderId={folderId} searching={!!f.q}
+      {(!projectId || p) && (
+        <Explorer project={p ?? null} folders={all} files={list.data?.items ?? []} total={total} folderId={folderId} searching={!!f.q}
           sort={f.sort} order={f.order} onSort={(sort, order) => set({ sort, order })} go={go} reload={refresh} loading={list.loading && !list.data}
           allIds={allIds} download={download} newFolderRef={newFolderRef} />
-      )}
-      {!projectId && list.data && (
-        <div className="card scroll">
-          {list.data.items.length === 0 ? (
-            <div className="empty">{filtered ? "No files match these filters." : current ? "No files in this folder yet." : "No files here yet."}</div>
-          ) : (
-            <table>
-              <thead><tr><th>Name</th>{!projectId && <th>Project</th>}<th>Uploaded by</th><th>Uploaded</th><th>Size</th><th></th></tr></thead>
-              <tbody>
-                {list.data.items.map((file) => (
-                  <tr key={file.id}>
-                    <th scope="row">
-                      <div className="row" style={{ flexWrap: "nowrap" }}>
-                        <TypeTag type={file.file_type} />
-                        <div style={{ minWidth: 0 }}>
-                          <Link className="linkish" to={`/files/${file.id}`}>{file.name}</Link>
-                          {file.linked && <> <span className="pill">Google Sheet</span></>}
-                          {file.status === "processing" && <> <span className="pill warn">Processing</span></>}
-                          {file.status === "rejected" && <> <span className="pill bad">Rejected</span></>}
-                          {file.current_version > 1 && <span className="small"> · v{file.current_version}</span>}
-                          {file.tags.length > 0 && <div className="small">{file.tags.join(" · ")}</div>}
-                          {file.snippet && <Snippet text={file.snippet} />}
-                        </div>
-                      </div>
-                    </th>
-                    {!projectId && <td><Link to={`/projects/${file.project.id}`}>{file.project.name}</Link></td>}
-                    <td>{file.uploader.name}</td>
-                    <td className="num">{day(file.uploaded_at)}</td>
-                    <td className="num">{size(file.size_bytes)}</td>
-                    <td><button className="btn sm" disabled={file.status !== "ready"} onClick={() => download(file)}>Download</button></td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-        </div>
       )}
       {list.data && total > 0 && (
         <div className="row between">

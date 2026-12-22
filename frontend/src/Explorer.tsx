@@ -9,7 +9,7 @@ import { Icon } from "./ui";
 
 type Entry = { key: string; kind: "file" | "folder"; id: string; name: string; file?: FileRow; folder?: Folder };
 type Props = {
-  project: Project; folders: Folder[]; files: FileRow[]; total: number; folderId: string | null; searching: boolean;
+  project: Project | null; folders: Folder[]; files: FileRow[]; total: number; folderId: string | null; searching: boolean;
   sort: string; order: string; onSort: (sort: string, order: string) => void;
   go: (id: string | null) => void; reload: () => void; loading: boolean;
   allIds: () => Promise<string[]>; download: (f: FileRow) => void; newFolderRef: React.MutableRefObject<(() => void) | null>;
@@ -28,8 +28,9 @@ export default function Explorer(p: Props) {
   const { toast, confirm, ask } = useApp();
   const nav = useNavigate();
   const { project, folders, files, folderId } = p;
-  const manageFolders = project.my_level >= 2;
-  const canAdd = project.can_upload && !project.archived;
+  const flat = !project; // "All files": files from every project, no folders
+  const manageFolders = !!project && project.my_level >= 2;
+  const canAdd = !!project && project.can_upload && !project.archived;
   const [view, setView] = useState<"list" | "grid">(() => (localStorage.getItem("dh-view") === "grid" ? "grid" : "list"));
   const [sel, setSel] = useState<Set<string>>(new Set());
   const [anchor, setAnchor] = useState<string | null>(null);
@@ -58,13 +59,13 @@ export default function Explorer(p: Props) {
   const one = chosen.length === 1 ? chosen[0] : null;
 
   // The selection never reaches past what is on screen: it clears when the folder, the filters or the data change.
-  useEffect(() => { setSel(new Set()); setAnchor(null); setRenaming(null); setMenu(null); }, [folderId, p.searching, project.id]);
+  useEffect(() => { setSel(new Set()); setAnchor(null); setRenaming(null); setMenu(null); }, [folderId, p.searching, project?.id]);
   useEffect(() => setSel((s) => { const keep = new Set([...s].filter((k) => byKey.has(k))); return keep.size === s.size ? s : keep; }), [byKey]);
 
   const can = {
     rename: (e: Entry) => (e.kind === "file" ? !!e.file?.can_edit : manageFolders),
     remove: (e: Entry) => (e.kind === "file" ? !!e.file?.can_edit : manageFolders),
-    move: (e: Entry) => (e.kind === "file" ? !!e.file?.can_edit : manageFolders),
+    move: (e: Entry) => !flat && (e.kind === "file" ? !!e.file?.can_edit : manageFolders),
     copy: (e: Entry) => e.kind === "file" && e.file?.status === "ready" && !e.file.linked,
   };
   const allow = (fn: (e: Entry) => boolean) => chosen.length > 0 && chosen.every(fn);
@@ -98,12 +99,12 @@ export default function Explorer(p: Props) {
   };
 
   const newFolder = useCallback(() => run(async () => {
-    if (!canAdd) return;
+    if (!canAdd || !project) return;
     const name = await ask("New folder", "", { label: "Folder name", action: "Create folder" });
     if (!name?.trim()) return;
     await api(`/projects/${project.id}/folders`, { method: "POST", json: { name, parent_id: folderId } });
     toast("Folder created"); p.reload();
-  }), [canAdd, project.id, folderId]);
+  }), [canAdd, project?.id, folderId]);
   p.newFolderRef.current = newFolder;
 
   const startRename = (e: Entry | null = one) => {
@@ -138,11 +139,11 @@ export default function Explorer(p: Props) {
   const copyToClip = (mode: "copy" | "cut", list: Entry[] = chosen) => {
     if (!list.length) return;
     if (!list.every(mode === "cut" ? can.move : can.copy)) { toast(mode === "cut" ? "You do not have permission to move this" : "Folders and linked Google Sheets cannot be copied"); return; }
-    clipboard = { mode, projectId: project.id, items: list.map(ref), names: list.map((e) => e.name) };
+    clipboard = { mode, projectId: project?.id ?? "", items: list.map(ref), names: list.map((e) => e.name) };
     toast(`${plural(list.length, "item")} ${mode === "cut" ? "cut" : "copied"}. Open the destination and press Ctrl+V.`); tick((n) => n + 1);
   };
   const paste = () => {
-    if (!clipboard || !canAdd) return;
+    if (!clipboard || !canAdd || !project) return;
     const c = clipboard;
     if (c.mode === "cut") clipboard = null;
     send(c.mode === "cut" ? "move" : "copy", c.items, project.id, folderId);
@@ -212,7 +213,7 @@ export default function Explorer(p: Props) {
       const items = draggedItems(ev); setDropOn(null);
       if (!items) return;
       ev.preventDefault(); ev.stopPropagation();
-      if (items.length) send("move", items, project.id, id);
+      if (items.length && project) send("move", items, project.id, id);
     },
   });
 
@@ -244,17 +245,17 @@ export default function Explorer(p: Props) {
     ];
 
   return (
-    <div className="xp">
-      <aside className="xp-tree" aria-label="Folders">
+    <div className={"xp" + (flat ? " flat" : "")}>
+      {project && <aside className="xp-tree" aria-label="Folders">
         <button className={"xp-node" + (folderId === null ? " on" : "") + (dropOn === "root" ? " drop" : "")} onClick={() => p.go(null)} {...dropTarget(null)}><Icon name="projects" size={16} /><span>{project.name}</span></button>
         <Tree folders={folders} parent={null} depth={1} current={folderId} go={p.go} dropOn={dropOn} dropTarget={dropTarget} />
-      </aside>
+      </aside>}
       <section className="xp-main">
         <div className="xp-bar" role="toolbar" aria-label="File actions">
-          <button className="btn sm" disabled={!canAdd} title={tip(canAdd, "You cannot add to this project", "New folder")} onClick={newFolder}>New folder</button>
-          <span className="xp-sep" />
+          {!flat && <><button className="btn sm" disabled={!canAdd} title={tip(canAdd, "You cannot add to this project", "New folder")} onClick={newFolder}>New folder</button>
+          <span className="xp-sep" /></>}
           <button className="btn sm" disabled={!one || !can.rename(one)} title={tip(!!one && can.rename(one), one ? "You cannot rename this" : "Select one item to rename", "Rename (F2)")} onClick={() => startRename()}>Rename</button>
-          <button className="btn sm" disabled={none || !allow(can.move)} title={tip(!none && allow(can.move), none ? "Select items to move" : "You cannot move this", "Move to…")} onClick={() => setPicker("move")}>Move to</button>
+          <button className="btn sm" disabled={none || !allow(can.move)} title={tip(!none && allow(can.move), flat ? "Open a project to move its files" : none ? "Select items to move" : "You cannot move this", "Move to…")} onClick={() => setPicker("move")}>Move to</button>
           <button className="btn sm" disabled={none || !allow(can.copy)} title={tip(!none && allow(can.copy), none ? "Select files to copy" : "Only ready files can be copied", "Copy to…")} onClick={() => setPicker("copy")}>Copy to</button>
           <button className="btn sm" disabled={!one?.file || one.file.status !== "ready"} title={one?.file ? "Download" : "Select one file to download"} onClick={download}>Download</button>
           <button className="btn sm danger" disabled={none || !allow(can.remove)} title={tip(!none && allow(can.remove), none ? "Select items to delete" : "You do not have permission to delete this", "Delete (Del)")} onClick={() => remove()}>Delete</button>
@@ -268,9 +269,9 @@ export default function Explorer(p: Props) {
           <button className="btn sm" title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts" onClick={() => setHelp(true)}>?</button>
         </div>
         <nav className="xp-crumbs" aria-label="Folder path">
-          <button className={"linkish" + (dropOn === "root" ? " drop" : "")} onClick={() => p.go(null)} {...dropTarget(null)}>{project.name}</button>
+          {project ? <button className={"linkish" + (dropOn === "root" ? " drop" : "")} onClick={() => p.go(null)} {...dropTarget(null)}>{project.name}</button> : <strong>All files</strong>}
           {trail.map((x) => <span key={x.id} className="row" style={{ gap: 8, flexWrap: "nowrap" }}><span className="small">/</span><button className={"linkish" + (dropOn === x.id ? " drop" : "")} onClick={() => p.go(x.id)} {...dropTarget(x.id)}>{x.name}</button></span>)}
-          {p.searching && <span className="pill grey">Searching the whole project</span>}
+          {p.searching && project && <span className="pill grey">Searching the whole project</span>}
         </nav>
         {report && (
           <div className="xp-report" role="alert">
@@ -288,15 +289,16 @@ export default function Explorer(p: Props) {
           <div ref={box} className={"xp-items " + view + (dropOn === "here" ? " drop" : "")} role="listbox" aria-multiselectable="true" aria-label="Files and folders" tabIndex={0}
             onClick={() => { setSel(new Set()); }} onContextMenu={(e) => context(e, null)}>
             {view === "list" && entries.length > 0 && (
-              <div className="xp-row head" role="presentation">
+              <div className={"xp-row head" + (flat ? " flat" : "")} role="presentation">
                 <span><button className="linkish" onClick={(e) => { e.stopPropagation(); sortBy("name"); }}>Name{arrow("name")}</button></span>
+                {flat && <span>Project</span>}
                 <span><button className="linkish" onClick={(e) => { e.stopPropagation(); sortBy("type"); }}>Type{arrow("type")}</button></span>
                 <span className="num"><button className="linkish" onClick={(e) => { e.stopPropagation(); sortBy("size"); }}>Size{arrow("size")}</button></span>
                 <span><button className="linkish" onClick={(e) => { e.stopPropagation(); sortBy("modified"); }}>Date modified{arrow("modified")}</button></span>
                 <span>Modified by</span>
               </div>
             )}
-            {entries.length === 0 && !p.loading && <div className="empty">{p.searching ? "No files match these filters." : folderId ? "This folder is empty." : "This project has no files yet."}</div>}
+            {entries.length === 0 && !p.loading && <div className="empty">{p.searching ? "No files match these filters." : flat ? "No files here yet." : folderId ? "This folder is empty." : "This project has no files yet."}</div>}
             {entries.map((e) => {
               const on = sel.has(e.key);
               const type = e.kind === "folder" ? "Folder" : ({ spreadsheet: "Spreadsheet", presentation: "Presentation", pdf: "PDF", word: "Word document", audio: "Audio" } as Record<string, string>)[e.file!.file_type] ?? "File";
@@ -308,11 +310,12 @@ export default function Explorer(p: Props) {
                     onBlur={() => commitRename(e)} onKeyDown={(x) => { if (x.key === "Enter") x.currentTarget.blur(); if (x.key === "Escape") { x.stopPropagation(); setRenaming(null); } }} />
                 : <span className="xp-name" title={e.name}>{e.name}{e.file?.status === "processing" && <> <span className="pill warn">Processing</span></>}{e.file?.status === "rejected" && <> <span className="pill bad">Rejected</span></>}{e.file?.linked && <> <span className="pill">Google Sheet</span></>}</span>;
               return (
-                <div key={e.key} role="option" aria-selected={on} className={"xp-row item" + (on ? " sel" : "") + (dropOn === e.id ? " drop" : "")} draggable={renaming !== e.key}
+                <div key={e.key} role="option" aria-selected={on} className={"xp-row item" + (flat ? " flat" : "") + (on ? " sel" : "") + (dropOn === e.id ? " drop" : "")} draggable={renaming !== e.key}
                   onClick={(ev) => { ev.stopPropagation(); select(e, ev); }} onDoubleClick={() => open(e)} onContextMenu={(ev) => context(ev, e)}
                   onDragStart={(ev) => dragStart(ev, e)} {...(e.kind === "folder" ? dropTarget(e.id) : {})}>
                   <span className="xp-cell name">{icon}{label}</span>
                   {view === "list" ? <>
+                    {flat && <span className="small xp-name">{e.file?.project.name}</span>}
                     <span className="small">{type}</span>
                     <span className="num small">{e.kind === "file" ? size(e.file!.size_bytes) : `${plural(e.folder!.file_count, "file")}`}</span>
                     <span className="small num">{when ? day(when) : ""}</span>
@@ -389,33 +392,33 @@ function Details({ entry, onClose }: { entry: Entry; onClose: () => void }) {
   );
 }
 
-function Picker({ mode, project, folders, current, count, moving, onClose, onPick }: { mode: "move" | "copy"; project: Project; folders: Folder[]; current: string | null; count: number; moving: string[]; onClose: () => void; onPick: (projectId: string, dest: string | null, onConflict: string) => void }) {
+function Picker({ mode, project, folders, current, count, moving, onClose, onPick }: { mode: "move" | "copy"; project: Project | null; folders: Folder[]; current: string | null; count: number; moving: string[]; onClose: () => void; onPick: (projectId: string, dest: string | null, onConflict: string) => void }) {
   const dlg = useRef<HTMLDialogElement>(null);
   const [projects, setProjects] = useState<Project[]>([]);
-  const [pid, setPid] = useState(project.id);
+  const [pid, setPid] = useState(project?.id ?? "");
   const [tree, setTree] = useState<Folder[]>(folders);
   const [dest, setDest] = useState<string | null>(mode === "move" ? current : null);
   const [both, setBoth] = useState(false);
-  useEffect(() => { dlg.current?.showModal(); if (mode === "copy") api<Project[]>("/projects").then((r) => setProjects(r.filter((x) => x.can_upload && !x.archived))).catch(() => {}); }, []);
-  useEffect(() => { setDest(null); if (pid === project.id) setTree(folders); else api<Folder[]>(`/projects/${pid}/folders`).then(setTree).catch(() => setTree([])); }, [pid]);
+  useEffect(() => { dlg.current?.showModal(); if (mode === "copy") api<Project[]>("/projects").then((r) => { const ok = r.filter((x) => x.can_upload && !x.archived); setProjects(ok); setPid((cur) => cur || ok[0]?.id || ""); }).catch(() => {}); }, []);
+  useEffect(() => { setDest(null); if (!pid) setTree([]); else if (pid === project?.id) setTree(folders); else api<Folder[]>(`/projects/${pid}/folders`).then(setTree).catch(() => setTree([])); }, [pid]);
   // A folder cannot go into itself or into a folder inside it.
   const blocked = new Set<string>();
   if (mode === "move") { const stack = [...moving]; while (stack.length) { const id = stack.pop()!; blocked.add(id); tree.filter((f) => f.parent_id === id).forEach((f) => stack.push(f.id)); } }
   const nodes = (parent: string | null, depth: number): JSX.Element[] => tree.filter((f) => f.parent_id === parent).sort((a, b) => a.name.localeCompare(b.name)).flatMap((f) => [
     <button key={f.id} type="button" disabled={blocked.has(f.id)} className={"xp-node" + (dest === f.id ? " on" : "")} style={{ paddingLeft: 8 + depth * 16 }} onClick={() => setDest(f.id)}><Icon name="projects" size={16} /><span>{f.name}</span></button>,
     ...nodes(f.id, depth + 1)]);
-  const target = pid === project.id ? project.name : projects.find((x) => x.id === pid)?.name ?? "";
+  const target = pid === project?.id ? project.name : projects.find((x) => x.id === pid)?.name ?? "";
   return (
     <dialog ref={dlg} className="dlg" aria-labelledby="pick-title" onClose={onClose} onClick={(e) => e.target === dlg.current && onClose()}>
       <form method="dialog" onSubmit={(e) => { e.preventDefault(); onPick(pid, dest, both ? "keep_both" : "skip"); }}>
         <h2 id="pick-title">{mode === "move" ? "Move" : "Copy"} {count} {count === 1 ? "item" : "items"} to…</h2>
         {mode === "copy" && projects.length > 0 && <label className="field">Project<select value={pid} onChange={(e) => setPid(e.target.value)}>{projects.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}</select></label>}
         <div className="xp-pick" role="tree">
-          <button type="button" className={"xp-node" + (dest === null ? " on" : "")} onClick={() => setDest(null)}><Icon name="projects" size={16} /><span>{target || project.name} (top level)</span></button>
+          <button type="button" className={"xp-node" + (dest === null ? " on" : "")} onClick={() => setDest(null)}><Icon name="projects" size={16} /><span>{target} (top level)</span></button>
           {nodes(null, 1)}
         </div>
         <label className="row small" style={{ gap: 8 }}><input type="checkbox" checked={both} onChange={(e) => setBoth(e.target.checked)} /> If a name is already taken there, keep both (add a number)</label>
-        <div className="actions"><button type="button" className="btn" onClick={onClose}>Cancel</button><button className="btn pri">{mode === "move" ? "Move here" : "Copy here"}</button></div>
+        <div className="actions"><button type="button" className="btn" onClick={onClose}>Cancel</button><button className="btn pri" disabled={!pid}>{mode === "move" ? "Move here" : "Copy here"}</button></div>
       </form>
     </dialog>
   );
