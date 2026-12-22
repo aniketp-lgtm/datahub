@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Icon } from "./ui";
 import { Link } from "react-router-dom";
 import { api } from "./api";
 import { useApp, useLoad } from "./ctx";
@@ -14,8 +15,13 @@ export default function MappingPanel({ fileId, projectId }: { fileId: string; pr
   const { toast } = useApp();
   const m = useLoad<Data>(() => api(`/files/${fileId}/mapping`), [fileId]);
   const [choice, setChoice] = useState<Record<string, string>>({});
+  const [open, setOpen] = useState(false);
   if (!m.data) return null;
   const d = m.data;
+  const all = d.sheets.flatMap((x) => x.columns);
+  const matched = all.filter((c) => c.variable).length;
+  const extra = all.filter((c) => c.how === "extra").length;
+  const issues = d.sheets.reduce((n, x) => n + x.issues.length + x.missing_required.length, 0);
   const picked = Object.entries(choice).filter(([, v]) => v !== "");
   const save = async () => {
     try {
@@ -27,19 +33,24 @@ export default function MappingPanel({ fileId, projectId }: { fileId: string; pr
   };
   return (
     <div className="card">
-      <div className="pad row between" style={{ borderBottom: "1px solid var(--line)" }}>
-        <div><h2>Client model</h2><div className="small">Checked against <Link to={`/projects/${projectId}/model`}>version {d.model_version_no} of the model</Link>.</div></div>
-        <span className="pill good">Matched automatically</span>
-      </div>
-      {d.unreadable && <div className="banner" style={{ margin: 16 }}>The file’s contents are no longer in storage, so these results are from the last time it could be read. On this test setup files are cleared whenever the service restarts or redeploys. Upload the file again to refresh them.</div>}
-      {d.sheets.map((s) => (
-        <div key={s.sheet} className="pad stack" style={{ borderBottom: "1px solid var(--line)" }}>
-          {d.sheets.length > 1 && <strong>{s.sheet}</strong>}
-          <div className="scroll"><table className="diff">
+      <button type="button" className="map-head" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <span className="grow"><strong>Client model</strong><span className="small"> · version {d.model_version_no}</span></span>
+        <span className="pill good">{matched} matched</span>
+        {extra > 0 && <span className="pill grey">{extra} not in the model</span>}
+        {issues > 0 && <span className="pill warn">{issues} to look at</span>}
+        <span className={"map-chev" + (open ? " open" : "")}><Icon name="chevron" size={16} /></span>
+      </button>
+      {open && <div className="pad small" style={{ borderTop: "1px solid var(--line)" }}>Every column is matched to a variable of <Link to={`/projects/${projectId}/model`}>the project’s client model</Link> automatically.</div>}
+      {open && d.unreadable && <div className="banner" style={{ margin: 16 }}>The file’s contents are no longer in storage, so these results are from the last time it could be read. On this test setup files are cleared whenever the service restarts or redeploys. Upload the file again to refresh them.</div>}
+      {open && d.sheets.map((s) => (
+        <details key={s.sheet} className="map-sheet" open={d.sheets.length === 1}>
+          <summary><strong>{s.sheet}</strong> <span className="small">· {s.columns.filter((c) => c.variable).length} of {s.columns.length} columns matched{s.issues.length + s.missing_required.length > 0 ? ` · ${s.issues.length + s.missing_required.length} to look at` : ""}</span></summary>
+        <div className="pad stack">
+          <div className="scroll map-scroll"><table className="diff">
             <thead><tr><th>Column in the file</th><th>Variable in the model</th><th>Matched by</th></tr></thead>
             <tbody>{s.columns.map((c) => (
               <tr key={c.column}>
-                <td>{c.column}{c.samples && c.samples.length > 0 && <div className="small">Values like: {c.samples.join(", ")}</div>}</td>
+                <td>{c.column}{c.samples && c.samples.length > 0 && <div className="small clamp2">Values like: {c.samples.join(", ")}</div>}</td>
                 <td>{c.how === "empty" ? <span className="small">—</span> : c.variable ? c.variable : c.how === "extra" ? (
                   <span className="small">Not part of the model{d.can_decide && (
                     <> · <select aria-label={`Use ${c.column} as a variable`} style={{ height: 30 }} value={choice[c.column] ?? ""} onChange={(e) => setChoice({ ...choice, [c.column]: e.target.value })}>
@@ -59,8 +70,9 @@ export default function MappingPanel({ fileId, projectId }: { fileId: string; pr
             </table></div>
           )}
         </div>
+        </details>
       ))}
-      {picked.length > 0 && <div className="pad row"><button className="btn pri" onClick={save}>Save changes</button><span className="small">Optional. Your choice is remembered for this project.</span></div>}
+      {open && picked.length > 0 && <div className="pad row"><button className="btn pri" onClick={save}>Save changes</button><span className="small">Optional. Your choice is remembered for this project.</span></div>}
     </div>
   );
 }
