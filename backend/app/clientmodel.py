@@ -446,55 +446,109 @@ def _lookup(variables: list[dict], learned: dict[str, str | None]) -> dict[str, 
     return out
 
 
-_STOP = {"of", "the", "a", "an", "and", "for", "in", "on", "to", "no", "number", "name"}
+_STOP = {"of", "the", "a", "an", "and", "for", "in", "on", "to", "per", "your", "our", "is", "are", "official", "main", "primary"}
+_SAME = [  # words that mean the same thing in a column name
+    {"company", "companies", "organisation", "organization", "org", "institution", "employer", "firm", "business",
+     "account", "client", "customer", "university", "college", "school"},
+    {"phone", "mobile", "tel", "telephone", "cell"}, {"role", "job", "title", "occupation", "position",
+                                                                 "designation", "profession"},
+    {"city", "town", "location"}, {"state", "province", "region", "county"}, {"email", "mail", "emailaddress"},
+    {"website", "site", "url", "web", "link", "webpage", "homepage"}, {"no", "number", "num", "nr", "id", "ref",
+                                                                       "reference", "code", "sno", "sl"},
+    {"revenue", "turnover", "sales", "income"}, {"size", "strength", "headcount", "employees", "staff"},
+    {"desc", "description", "details", "detail", "notes", "note", "remarks", "comment", "comments"},
+    {"type", "kind", "category", "class"}, {"date", "dated", "day"}, {"address", "addr"}]
+_SYN = {w: min(g) for g in _SAME for w in g}
 
 
-def _words(text: str) -> set[str]:
-    return {w for w in re.split(r"[^a-z0-9]+", norm(text)) if w and w not in _STOP} or {norm(text)}
+def _stem(w: str) -> str:
+    for end, to in (("ies", "y"), ("ses", "s"), ("s", "")):
+        if len(w) > 3 and w.endswith(end) and not w.endswith("ss"):
+            return w[: -len(end)] + to
+    return w
+
+
+def _tokens(text: str) -> list[str]:
+    t = norm(text).replace("&", " and ").replace("e-mail", "email")
+    words = [w for w in re.split(r"[^a-z0-9]+", t) if w and w not in _STOP]
+    words = list(dict.fromkeys(_SYN.get(_stem(w), _stem(w)) for w in words))
+    weak = [w for w in words if w not in ("name", "code", "addr")]  # 'Organisation Name' is the 'Organisation'
+    return weak or words
+
+
+def _forms(text: str) -> list[list[str]]:
+    """The words of a name, and again without any (bracketed) part: 'Strength (Hostel / Campus)' -> 'Strength'."""
+    full = _tokens(text)
+    plain = _tokens(re.sub(r"[\(\[].*?[\)\]]", " ", text))
+    return [x for x in (full, plain) if x] if plain != full else ([full] if full else [])
 
 
 def _name_score(column: str, v: dict) -> float:
-    c, best = norm(column), 0.0
+    best = 0.0
+    mine = _forms(column)
     for other in [v["name"], v["label"], *v["aliases"]]:
-        if not other:
-            continue
-        o = norm(other)
-        best = max(best, SequenceMatcher(None, c, o).ratio())
-        a, b = _words(c), _words(o)
-        if a and b:
-            best = max(best, 0.88 if (a <= b or b <= a) and min(len(a), len(b)) >= 1 and len(c) >= 3 and len(o) >= 3
-                       else len(a & b) / len(a | b))
+        for a in mine:
+            for b in _forms(other or ""):
+                sa, sb = set(a), set(b)
+                if sa == sb:
+                    sc = 0.97 if a == b else 0.94
+                else:
+                    jac = len(sa & sb) / len(sa | sb)
+                    sc = max(SequenceMatcher(None, " ".join(sorted(a)), " ".join(sorted(b))).ratio() * 0.92, jac * 0.9)
+                    if (sa < sb or sb < sa) and min(len(sa), len(sb)) >= 2:
+                        sc = max(sc, 0.86)
+                    elif (sa < sb or sb < sa):
+                        sc = max(sc, 0.7)
+                best = max(best, sc)
     return best
 
 
-def _value_score(v: dict, samples: list[str]) -> float:
-    """How well the values in a column fit a variable's rules (strong only for lists of allowed values)."""
+def _fit(v: dict, samples: list[str]) -> float:
+    """Share of the column's values that suit the variable's type and rules."""
     if not samples:
-        return 0.0
-    if v["type"] == "choice" and v["allowed"]:
-        ok = {norm(a) for a in v["allowed"]}
-        return 0.9 * sum(norm(x) in ok for x in samples) / len(samples)
-    return 0.0
+        return 1.0
+    return sum(problem_with({**v, "required": False}, x) is None for x in samples) / len(samples)
+
+
+def _score(v: dict, column: str, samples: list[str]) -> tuple[float, float]:
+    """(how likely this column is this variable, how well its values fit)."""
+    name, fit = _name_score(column, v), _fit(v, samples)
+    if v["type"] == "choice" and v["allowed"] and samples:
+        name = max(name, 0.9 * fit if fit >= 0.7 and len({norm(x) for x in samples}) > 1 else 0)
+    if fit < 0.6:  # the values do not look like this variable at all
+        name *= 0.7
+    return name, fit
+
+
+AUTO, ASK = 0.9, 0.62
 
 
 def suggest(columns: list[dict], samples: dict[int, list[str]], variables: list[dict], used: set[str]) -> None:
-    """Fills `suggested` on columns that no rule matched: the variable whose name looks like the column's, or whose
-    allowed values the column's values fit. Nothing is applied: a person approves each suggestion."""
-    pairs = []
+    """Matches columns that no rule matched. A confident, unambiguous match is applied (how = "auto"); a likely
+    one is only suggested, for a person to approve. Everything else is left alone."""
+    scores = {}
     for i, c in enumerate(columns):
-        if c["variable"]:
+        if c["variable"] or c["how"] == "empty":
             continue
         for v in variables:
-            if v["name"] in used:
-                continue
-            score = max(_name_score(c["column"], v), _value_score(v, samples.get(i, [])))
-            if score >= 0.75:
-                pairs.append((score, i, v["name"]))
+            if v["name"] not in used:
+                scores[(i, v["name"])] = _score(v, c["column"], samples.get(i, []))
+    ranked = sorted(((sc, i, n) for (i, n), (sc, _) in scores.items() if sc >= ASK), reverse=True)
     taken_c, taken_v = set(), set()
-    for score, i, name in sorted(pairs, reverse=True):
-        if i not in taken_c and name not in taken_v:
-            taken_c.add(i)
-            taken_v.add(name)
+    for sc, i, name in ranked:
+        if i in taken_c or name in taken_v:
+            continue
+        rivals = [x for (j, n), (x, _) in scores.items() if (j == i) != (n == name) and (j == i or n == name)
+                  and j not in taken_c and n not in taken_v]
+        clear = not rivals or sc - max(rivals) >= 0.1
+        taken_c.add(i)
+        taken_v.add(name)
+        by_name = _name_score(columns[i]["column"], next(v for v in variables if v["name"] == name))
+        if sc >= AUTO and clear and scores[(i, name)][1] >= 0.8 and by_name >= 0.5:  # values alone only suggest
+            columns[i].update(variable=name, how="auto", score=round(sc, 2))
+            columns[i].pop("samples", None)
+            used.add(name)
+        else:
             columns[i]["suggested"] = name
 
 
@@ -526,11 +580,13 @@ def map_file(db: Session, f: File, data: bytes | None = None) -> None:
                 used.add(variable)
             entry = {"column": header, "variable": variable, "how": how}
             if how == "none":
-                unmapped += 1
                 entry["samples"] = [c for c in dict.fromkeys(cells[i] for _, cells in s.rows[:200]) if c][:3]
+                if not entry["samples"]:
+                    entry["how"] = "empty"  # nothing in it, so there is nothing to match
             columns.append(entry)
         suggest(columns, {i: [cells[i] for _, cells in s.rows[:300] if cells[i]] for i in range(len(columns))},
                 model.variables, used)
+        unmapped += sum(c["how"] == "none" for c in columns)
         issues = []
         for i, c in enumerate(columns):
             if not c["variable"]:

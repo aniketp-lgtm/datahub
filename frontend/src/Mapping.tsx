@@ -7,7 +7,7 @@ type Column = { suggested?: string; column: string; variable: string; how: strin
 type Issue = { variable: string; column: string; problem: string; count: number; examples: { row: number; value: string }[] };
 type Data = { status: string; unmapped: number; problems: number; model_version_no: number; can_decide: boolean; variables: { name: string; label: string }[];
   sheets: { sheet: string; rows: number; columns: Column[]; issues: Issue[]; missing_required: string[] }[] } | null;
-const HOW: Record<string, string> = { name: "same name", label: "label", alias: "alias in the model", remembered: "remembered choice" };
+const HOW: Record<string, string> = { name: "same name", label: "label", alias: "alias in the model", remembered: "remembered choice", auto: "matched automatically", empty: "no data in this column" };
 
 /** How a spreadsheet's columns map to the project's client model. */
 export default function MappingPanel({ fileId, projectId }: { fileId: string; projectId: string }) {
@@ -42,7 +42,7 @@ export default function MappingPanel({ fileId, projectId }: { fileId: string; pr
             <tbody>{s.columns.map((c) => (
               <tr key={c.column}>
                 <td>{c.column}{c.samples && c.samples.length > 0 && <div className="small">e.g. {c.samples.join(", ")}</div>}</td>
-                <td>{c.how !== "none" ? (c.variable || <span className="small">Not part of the model</span>) : d.can_decide ? (
+                <td>{c.how === "empty" ? <span className="small">—</span> : c.how !== "none" ? (c.variable || <span className="small">Not part of the model</span>) : d.can_decide ? (
                   <select aria-label={`Variable for ${c.column}`} style={{ height: 34 }} value={value(c)} onChange={(e) => setChoice({ ...choice, [c.column]: e.target.value })}>
                     <option value="">Choose…</option>
                     {d.variables.filter((v) => !s.columns.some((x) => x.variable === v.name)).map((v) => <option key={v.name} value={v.name}>{v.name}{v.label && ` (${v.label})`}</option>)}

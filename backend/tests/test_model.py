@@ -214,19 +214,21 @@ def test_every_tab_is_read_and_variables_are_ranked(w):
     assert got["Phone"]["type"] == "text" and got["Seats"]["type"] == "integer" and got["Full name"]["priority"] == 1
 
 
-def test_unmatched_columns_get_suggestions_that_need_approval(w):
+def test_confident_matches_are_automatic_and_doubtful_ones_wait_for_approval(w):
     publish(w.pm, w)
-    data = [["id", "Company full name", "City / Town", "state", "worth"],
-            [1, "Ada", "Porto", "active", 100], [2, "Ben", "Lisbon", "inactive", 500], [3, "Cy", "Faro", "active", 900]]
+    data = [["id", "Company full name", "City / Town", "state", "worth", "Empty one"],
+            [1, "Ada", "Porto", "active", 100, ""], [2, "Ben", "Lisbon", "inactive", 500, ""], [3, "Cy", "Faro", "active", 900, ""]]
     fid = w.upload(w.emp, name="s.csv", content=csv(data)).json()["id"]
+    m = w.emp.get(f"/api/files/{fid}/mapping").json()
+    cols = {c["column"]: c for c in m["sheets"][0]["columns"]}
+    assert cols["City / Town"]["variable"] == "city" and cols["City / Town"]["how"] == "auto"         # applied by itself
+    assert cols["state"]["variable"] == "" and cols["state"]["suggested"] == "status"                    # only suggested
+    assert cols["Empty one"]["how"] == "empty"                                                          # nothing to match
+    assert m["unmapped"] == m["sheets"][0]["columns"].count(cols["Company full name"]) * 0 + sum(
+        c["how"] == "none" for c in m["sheets"][0]["columns"]) and m["status"] == "needs_review"
+    w.pm.put(f"/api/files/{fid}/mapping", json={"columns": {"state": "status"}})                       # approval
     cols = {c["column"]: c for c in w.emp.get(f"/api/files/{fid}/mapping").json()["sheets"][0]["columns"]}
-    assert cols["City / Town"]["variable"] == "" and cols["City / Town"]["suggested"] == "city"      # not applied yet
-    assert cols["state"]["suggested"] == "status"                                                      # judged from its values
-    assert cols["Company full name"].get("suggested") in (None, "name")
-    assert w.emp.get(f"/api/files/{fid}/mapping").json()["status"] == "needs_review"
-    w.pm.put(f"/api/files/{fid}/mapping", json={"columns": {"City / Town": "city", "state": "status"}})   # approval
-    cols = {c["column"]: c for c in w.emp.get(f"/api/files/{fid}/mapping").json()["sheets"][0]["columns"]}
-    assert cols["City / Town"]["variable"] == "city" and cols["state"]["variable"] == "status"
+    assert cols["state"]["variable"] == "status" and cols["state"]["how"] == "remembered"
 
 
 def test_the_header_row_is_found_below_titles_and_examples():
