@@ -7,12 +7,11 @@ from sqlalchemy.orm import Session
 
 from .. import audit
 from .. import clientmodel as cm
-from .. import records
 from .. import permissions as perm
 from ..db import get_db
 from ..models import ClientModel, ColumnAlias, File, FileMapping, ModelVersion, Project, User, now
 from ..rows import norm
-from ..schemas import MappingIn, PublishIn, RecordSearch, SheetLink
+from ..schemas import MappingIn, PublishIn, SheetLink
 from ..security import current_user
 
 router = APIRouter(prefix="/api", tags=["client model"])
@@ -181,17 +180,6 @@ def _file(db: Session, user: User, file_id: uuid.UUID) -> File:
     if f is None or f.deleted_at is not None or perm.level(db, user, f.project) == perm.NONE:
         raise perm.not_found()
     return f
-
-
-@router.post("/projects/{project_id}/records")
-def search_records(project_id: uuid.UUID, body: RecordSearch, user: User = Depends(current_user),
-                   db: Session = Depends(get_db)):
-    """Sales-Navigator-style search: filters come from the project's published model, results are spreadsheet rows."""
-    project = perm.get_project(db, user, project_id)  # 404 when hidden
-    out = records.search(db, project.id, body.q, body.filters, body.page)
-    out["project"] = {"id": project.id, "name": project.name,
-                      "can_manage": perm.level(db, user, project) >= perm.PROJECT_MANAGER}
-    return out
 
 
 @router.get("/files/{file_id}/mapping")

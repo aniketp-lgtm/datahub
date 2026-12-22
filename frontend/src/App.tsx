@@ -15,7 +15,6 @@ import Users from "./pages/Users";
 import Audit from "./pages/Audit";
 import Duplicates from "./pages/Duplicates";
 import Model from "./pages/Model";
-import Search from "./pages/Search";
 import Notifications from "./pages/Notifications";
 import Registers from "./pages/Registers";
 import Contacts from "./pages/Contacts";
@@ -129,7 +128,6 @@ export default function App() {
           {config.test_mode && <div className="envtag">Test setup · sample data only</div>}
           {item("/", "projects", "Projects")}
           {item("/files", "files", "All files")}
-          {item("/search", "search", "Search records")}
           {item("/contacts", "contacts", "Common contacts")}
           {item("/notifications", "bell", "Notifications", unread, true)}
           {(canManage || dupes > 0) && item("/duplicates", "duplicates", "Duplicates", dupes)}
@@ -163,7 +161,6 @@ export default function App() {
           <Routes>
             <Route path="/" element={<Projects />} />
             <Route path="/files" element={<Files />} />
-            <Route path="/search" element={<Search />} />
             <Route path="/projects/:projectId" element={<Files />} />
             <Route path="/projects/:projectId/model" element={<Model />} />
             <Route path="/files/:fileId" element={<FileDetail />} />
