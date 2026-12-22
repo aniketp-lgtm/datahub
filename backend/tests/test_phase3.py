@@ -86,7 +86,8 @@ def test_notifications_for_duplicates_and_columns(w):
     fid = w.upload(w.emp2 if False else w.emp, name="feb.csv", content=rows + b"3,Cy,Faro,300\n").json()["id"]
     pm = w.pm.get("/api/notifications").json()["items"]
     kinds = {(n["kind"], n["link"]) for n in pm}
-    assert ("duplicate", f"/files/{fid}") in kinds and ("mapping", f"/files/{fid}") in kinds
+    assert ("duplicate", f"/files/{fid}") in kinds
+    assert all(k != "mapping" for k, _ in kinds)                              # columns are matched without asking anyone
     assert "Possible duplicates: feb.csv" in titles(w.emp)                    # the uploader is told too
     assert all(n["kind"] != "mapping" for n in w.emp.get("/api/notifications").json()["items"])
     assert titles(w.emp2) == ["You now have View access to Alpha"]            # a plain member is not bothered

@@ -521,12 +521,12 @@ def _score(v: dict, column: str, samples: list[str]) -> tuple[float, float]:
 
 
 AUTO, ASK = 0.9, 0.62
-MATCHING = 4  # raise when the matching rules change: files are then re-checked the next time they are opened
+MATCHING = 5  # raise when the matching rules change: files are then re-checked the next time they are opened
 
 
 def suggest(columns: list[dict], samples: dict[int, list[str]], variables: list[dict], used: set[str]) -> None:
-    """Matches columns that no rule matched. A confident, unambiguous match is applied (how = "auto"); a likely
-    one is only suggested, for a person to approve. Everything else is left alone."""
+    """Matches the columns that no rule matched, by themselves: each column takes the variable it most resembles
+    (by name, and by what is in it). Nothing waits for a person. `score` says how sure the match is."""
     scores = {}
     for i, c in enumerate(columns):
         if c["variable"] or c["how"] == "empty":
@@ -539,18 +539,11 @@ def suggest(columns: list[dict], samples: dict[int, list[str]], variables: list[
     for sc, i, name in ranked:
         if i in taken_c or name in taken_v:
             continue
-        rivals = [x for (j, n), (x, _) in scores.items() if (j == i) != (n == name) and (j == i or n == name)
-                  and j not in taken_c and n not in taken_v]
-        clear = not rivals or sc - max(rivals) >= 0.1
         taken_c.add(i)
         taken_v.add(name)
-        by_name = _name_score(columns[i]["column"], next(v for v in variables if v["name"] == name))
-        if sc >= AUTO and clear and scores[(i, name)][1] >= 0.8 and by_name >= 0.5:  # values alone only suggest
-            columns[i].update(variable=name, how="auto", score=round(sc, 2))
-            columns[i].pop("samples", None)
-            used.add(name)
-        else:
-            columns[i]["suggested"] = name
+        columns[i].update(variable=name, how="auto", score=round(sc, 2))
+        columns[i].pop("samples", None)
+        used.add(name)
 
 
 def map_file(db: Session, f: File, data: bytes | None = None) -> None:
@@ -565,7 +558,10 @@ def map_file(db: Session, f: File, data: bytes | None = None) -> None:
             with get_storage().open(f.storage_key) as src:
                 data = src.read()
         sheets = parse_sheets(f.name, data)
-    except Exception:
+    except Exception:  # keep the earlier result, and remember that the file could not be read
+        old = db.get(FileMapping, f.id)
+        if old is not None and not old.detail.get("unreadable"):
+            old.detail = {**old.detail, "unreadable": True}
         return
     db.execute(delete(FileMapping).where(FileMapping.file_id == f.id))
     variables = {v["name"]: v for v in model.variables}
@@ -589,7 +585,9 @@ def map_file(db: Session, f: File, data: bytes | None = None) -> None:
             columns.append(entry)
         suggest(columns, {i: [cells[i] for _, cells in s.rows[:300] if cells[i]] for i in range(len(columns))},
                 model.variables, used)
-        unmapped += sum(c["how"] == "none" for c in columns)
+        for c in columns:  # what is left has no counterpart in the model: nothing to do, the column is just not part of it
+            if c["how"] == "none":
+                c["how"] = "extra"
         issues = []
         for i, c in enumerate(columns):
             if not c["variable"]:
@@ -610,7 +608,7 @@ def map_file(db: Session, f: File, data: bytes | None = None) -> None:
         out.append({"sheet": s.name, "rows": len(s.rows), "columns": columns, "issues": issues,
                     "missing_required": missing})
     db.add(FileMapping(file_id=f.id, project_id=f.project_id, model_version_no=model.version_no,
-                       status="needs_review" if unmapped else "mapped", unmapped=unmapped, problems=problems,
+                       status="mapped", unmapped=0, problems=problems,
                        detail={"sheets": out, "matching": MATCHING}, updated_at=now()))
 
 

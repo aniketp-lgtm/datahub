@@ -197,6 +197,7 @@ def get_mapping(file_id: uuid.UUID, user: User = Depends(current_user), db: Sess
     cur = cm.current(db, f.project_id)
     return {"status": m.status, "unmapped": m.unmapped, "problems": m.problems,
             "model_version_no": m.model_version_no, "sheets": m.detail.get("sheets", []),
+            "unreadable": bool(m.detail.get("unreadable")),
             "variables": [{"name": v["name"], "label": v["label"]} for v in (cur.variables if cur else [])],
             "can_decide": perm.level(db, user, f.project) >= perm.PROJECT_MANAGER}
 

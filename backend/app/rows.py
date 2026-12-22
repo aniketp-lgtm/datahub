@@ -103,13 +103,14 @@ def _lead(text: str) -> str:
 
 
 def _template_row(rows: list[tuple[int, list[str]]]) -> int | None:
-    """A row near the top in which every filled cell reads 'Field name, example, example': it describes the columns
-    instead of holding data, and the part before the first comma is the column's name."""
+    """A row near the top that describes the columns instead of holding data: most of its cells read
+    'Field name, example, example'. The part before the first comma is the column's name."""
     for i, (_, cells) in enumerate(rows[:5]):
         filled = [c for c in cells if c]
-        if len(filled) >= 3 and all("," in c and 1 <= len(_lead(c)) <= 60 and not _URL.match(_lead(c)) for c in filled):
+        withcomma = [c for c in filled if "," in c and 1 <= len(_lead(c)) <= 60 and not _URL.match(_lead(c))]
+        if len(withcomma) >= 3 and len(withcomma) >= 0.6 * len(filled):
             nxt = [c for c in (rows[i + 1][1] if i + 1 < len(rows) else []) if c]
-            if not (nxt and all("," in c for c in nxt)):  # data whose cells all hold commas is not a description row
+            if not (nxt and sum("," in c for c in nxt) >= 0.6 * len(nxt)):  # data full of commas is not a description
                 return i
     return None
 
@@ -136,7 +137,8 @@ def _build(name: str, raw_rows) -> Sheet | None:
     eg = _example_row(rows)
     at = None if tpl is not None else _find_header(rows, eg)  # a header comes before the examples that explain it
     if tpl is not None:  # a row of "Field name, example, example" cells names the columns and is not a record
-        headers = [_lead(c) if c else "" for c in rows[tpl][1]] + [""] * (width - len(rows[tpl][1]))
+        headers = [(_lead(c) if "," in c else (c if len(c) <= 60 and not _URL.search(c) else "")) for c in rows[tpl][1]]
+        headers += [""] * (width - len(headers))
         rows = rows[tpl + 1:]
     elif at is None:  # no row of column names: the columns are named from the examples, or numbered
         headers, rows = [""] * width, (rows[eg:] if eg is not None else rows)

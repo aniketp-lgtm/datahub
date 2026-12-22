@@ -106,8 +106,8 @@ def test_mapping_checks_and_remembered_columns(w):
     m = w.emp.get(f"/api/files/{fid}/mapping").json()
     cols = {c["column"]: (c["variable"], c["how"]) for c in m["sheets"][0]["columns"]}
     assert cols == {"ID": ("contact_id", "alias"), "Full name": ("name", "label"), "Town": ("city", "alias"),
-                    "status": ("status", "name"), "value": ("value", "name"), "Notes": ("", "none")}
-    assert m["status"] == "needs_review" and m["unmapped"] == 1 and m["can_decide"] is False
+                    "status": ("status", "name"), "value": ("value", "name"), "Notes": ("", "extra")}
+    assert m["status"] == "mapped" and m["unmapped"] == 0 and m["can_decide"] is False   # nothing waits for a person
     issues = {(i["variable"], i["problem"]): i["count"] for i in m["sheets"][0]["issues"]}
     assert issues == {("contact_id", "not a number"): 1, ("name", "missing"): 1,
                       ("status", "not one of the allowed values"): 1, ("value", "above the maximum (1000)"): 1,
@@ -129,13 +129,14 @@ def test_existing_files_are_mapped_when_a_model_is_published(w):
     assert w.emp.get(f"/api/files/{fid}/mapping").json() is None          # no model yet
     publish(w.pm, w)
     m = w.emp.get(f"/api/files/{fid}/mapping").json()
-    assert m["model_version_no"] == 1 and m["unmapped"] == 1
+    assert m["model_version_no"] == 1 and m["unmapped"] == 0
+    assert {c["column"]: c["how"] for c in m["sheets"][0]["columns"]}["postcode"] == "extra"
     # a remembered column in one project means nothing in another
     w.pm.put(f"/api/files/{fid}/mapping", json={"columns": {"postcode": "city"}})
     assert w.mgr2.post(f"/api/projects/{w.p2}/model/upload", files={"file": ("m.xlsx", xlsx(MODEL))}).status_code == 200
     assert w.mgr2.post(f"/api/projects/{w.p2}/model/publish", json={}).status_code == 200
     other = w.upload(w.mgr2, name="c.csv", content=csv([["id", "name", "postcode"], [5, "Eve", "2000"], [6, "Fay", "3000"]]), project=w.p2).json()["id"]
-    assert w.mgr2.get(f"/api/files/{other}/mapping").json()["unmapped"] == 1
+    assert {c["column"]: c["how"] for c in w.mgr2.get(f"/api/files/{other}/mapping").json()["sheets"][0]["columns"]}["postcode"] == "extra"
 
 
 def test_template_is_a_valid_model(w):
@@ -213,21 +214,21 @@ def test_every_tab_is_read_and_variables_are_ranked(w):
     assert got["Phone"]["type"] == "text" and got["Seats"]["type"] == "integer" and got["Full name"]["priority"] == 1
 
 
-def test_confident_matches_are_automatic_and_doubtful_ones_wait_for_approval(w):
+def test_every_column_is_matched_automatically_without_approval(w):
     publish(w.pm, w)
-    data = [["id", "Company full name", "City / Town", "state", "worth", "Empty one"],
-            [1, "Ada", "Porto", "active", 100, ""], [2, "Ben", "Lisbon", "inactive", 500, ""], [3, "Cy", "Faro", "active", 900, ""]]
+    data = [["id", "Company full name", "City / Town", "state", "worth", "Empty one", "Zzz"],
+            [1, "Ada", "Porto", "active", 100, "", "q"], [2, "Ben", "Lisbon", "inactive", 500, "", "r"], [3, "Cy", "Faro", "active", 900, "", "s"]]
     fid = w.upload(w.emp, name="s.csv", content=csv(data)).json()["id"]
     m = w.emp.get(f"/api/files/{fid}/mapping").json()
     cols = {c["column"]: c for c in m["sheets"][0]["columns"]}
-    assert cols["City / Town"]["variable"] == "city" and cols["City / Town"]["how"] == "auto"         # applied by itself
-    assert cols["state"]["variable"] == "" and cols["state"]["suggested"] == "status"                    # only suggested
-    assert cols["Empty one"]["how"] == "empty"                                                          # nothing to match
-    assert m["unmapped"] == m["sheets"][0]["columns"].count(cols["Company full name"]) * 0 + sum(
-        c["how"] == "none" for c in m["sheets"][0]["columns"]) and m["status"] == "needs_review"
-    w.pm.put(f"/api/files/{fid}/mapping", json={"columns": {"state": "status"}})                       # approval
+    assert cols["City / Town"]["variable"] == "city" and cols["City / Town"]["how"] == "auto"
+    assert cols["state"]["variable"] == "status" and cols["state"]["how"] == "auto"            # by its values: still no approval
+    assert cols["Empty one"]["how"] == "empty" and cols["Zzz"]["how"] == "extra"                 # nothing to match / not in the model
+    assert m["status"] == "mapped" and m["unmapped"] == 0
+    # a person may still override, and the choice is remembered
+    w.pm.put(f"/api/files/{fid}/mapping", json={"columns": {"Zzz": "value"}})
     cols = {c["column"]: c for c in w.emp.get(f"/api/files/{fid}/mapping").json()["sheets"][0]["columns"]}
-    assert cols["state"]["variable"] == "status" and cols["state"]["how"] == "remembered"
+    assert cols["Zzz"]["variable"] == "value" and cols["Zzz"]["how"] == "remembered"
 
 
 def test_the_header_row_is_found_below_titles_and_examples():
