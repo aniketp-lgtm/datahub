@@ -42,7 +42,7 @@ export const query = (params: Record<string, any>) => {
 export type Prefs = { theme: "light" | "dark" | "system"; timezone: string; date_format: "dmy" | "mdy" | "ymd"; time_format: "12h" | "24h"; notify_access: boolean; notify_files: boolean };
 export type Me = { notice_needed: boolean; avatar: number | null; prefs: Prefs; id: string; email: string; name: string; department: string; system_role: "admin" | "manager" | "user"; is_project_manager: boolean; group_ids: string[] };
 export type Project = { id: string; name: string; description: string; archived: boolean; group: { id: string; name: string }; my_level: number; my_role: string; can_upload: boolean; file_count: number; total_bytes: number; member_count: number; model_version: number | null; files_to_review: number };
-export type FileRow = { id: string; name: string; file_type: string; size_bytes: number; status: string; status_note: string; extraction_failed: boolean; current_version: number; uploaded_at: string; updated_at: string; deleted_at: string | null; uploader: { id: string; name: string }; project: { id: string; name: string }; tags: string[]; folder_id: string | null; linked?: boolean; can_edit: boolean; snippet?: string | null; purge_after?: string };
+export type FileRow = { id: string; name: string; file_type: string; size_bytes: number; status: string; status_note: string; extraction_failed: boolean; current_version: number; uploaded_at: string; updated_at: string; deleted_at: string | null; uploader: { id: string; name: string }; project: { id: string; name: string }; tags: string[]; folder_id: string | null; linked?: boolean; can_edit: boolean; updated_by?: string; snippet?: string | null; purge_after?: string };
 
 export const TYPE_LABEL: Record<string, [string, string, string]> = {
   spreadsheet: ["Spreadsheet", "XLS", "t-sheet"],
@@ -86,6 +86,8 @@ export const when = (iso: string) => {
   return `${dayText(b, ymd, ymd)} ${t}`;
 };
 
-export type Folder = { id: string; name: string; parent_id: string | null; file_count: number };
+export type Folder = { id: string; name: string; parent_id: string | null; file_count: number; created_at?: string; updated_at?: string; updated_by?: string; can_manage?: boolean };
+export type ItemRef = { kind: "file" | "folder"; id: string };
+export type BulkResult = { results: { kind: string; id: string; name: string; ok: boolean; error: string }[]; done: number; failed: number };
 export type FileBrief = { id: string; name: string; uploader: string; uploaded_at: string; can_edit: boolean };
 export type Finding = { id: string; kind: "similar_content" | "repeated_rows" | "row_overlap" | "row_conflict"; count: number; total: number; created_at: string; examples: any[]; project: { id: string; name: string }; file: FileBrief; other: FileBrief | null; can_decide: boolean };

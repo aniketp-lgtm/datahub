@@ -2,6 +2,7 @@ import { ChangeEvent, DragEvent, useEffect, useRef, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { api, ApiError, day, FileRow, Folder, Project, query, size } from "../api";
 import { Status, TypeTag, useApp, useLoad } from "../ctx";
+import Explorer from "../Explorer";
 import { FilterToggle, Icon } from "../ui";
 
 const TYPES = [["spreadsheet", "Spreadsheets"], ["presentation", "Presentations"], ["pdf", "PDF"], ["word", "Word"], ["audio", "Audio"]];
@@ -25,6 +26,7 @@ export default function Files() {
   const [showFilters, setShowFilters] = useState(false); // phones only: filters are folded away
   const [tags, setTags] = useState("");
   const input = useRef<HTMLInputElement>(null);
+  const newFolderRef = useRef<(() => void) | null>(null);
   const [params, setParams] = useSearchParams();
   const folderId = projectId ? params.get("folder") : null;
   // Uploads that stopped because a different file with the same name is already there.
@@ -104,6 +106,7 @@ export default function Files() {
     refresh();
   };
   const all = folders.data ?? [];
+  const allIds = async () => (await api<{ ids: string[] }>("/files" + query({ project_id: projectId, folder: folderParam, q: f.q, type: f.type, uploader_id: f.uploader_id, tag: f.tag, date_from: f.date_from, date_to: f.date_to, min_size, max_size, ids_only: "true" }))).ids;
   const current = all.find((x) => x.id === folderId) ?? null;
   const trail: Folder[] = [];
   for (let x = current; x; x = all.find((y) => y.id === x!.parent_id) ?? null) trail.unshift(x);
@@ -203,26 +206,6 @@ export default function Files() {
           </div>
         </div>
       ))}
-      {p && (
-        <div className="row between">
-          <nav className="row" aria-label="Folder">
-            <button className="linkish" onClick={() => go(null)}>{p.name}</button>
-            {trail.map((x) => <span key={x.id} className="row" style={{ gap: 10 }}><span className="small">/</span><button className="linkish" onClick={() => go(x.id)}>{x.name}</button></span>)}
-          </nav>
-          <div className="row">
-            {p.can_upload && !p.archived && <button className="btn sm" onClick={newFolder}>New folder</button>}
-            {current && p.my_level >= 2 && <button className="btn sm" onClick={renameFolder}>Rename folder</button>}
-            {current && p.my_level >= 2 && <button className="btn sm danger" onClick={deleteFolder}>Delete folder</button>}
-          </div>
-        </div>
-      )}
-      {p && !f.q && children.length > 0 && (
-        <div className="row">
-          {children.map((x) => <button key={x.id} className="btn folder" onClick={() => go(x.id)}><Icon name="projects" />{x.name}<span className="small num">{x.file_count}</span></button>)}
-        </div>
-      )}
-      {p && f.q && all.length > 0 && <div className="small">Searching the whole project, including all folders.</div>}
-
       <div className="card pad stack">
         <div className="row">
           <input type="search" style={{ flex: "1 1 260px" }} aria-label="Search" placeholder="Search by name or by words inside the files" value={q} onChange={(e) => setQ(e.target.value)} />
@@ -276,7 +259,12 @@ export default function Files() {
       </div>
 
       <Status error={list.error} loading={list.loading && !list.data} />
-      {list.data && (
+      {projectId && p && (
+        <Explorer project={p} folders={all} files={list.data?.items ?? []} total={total} folderId={folderId} searching={!!f.q}
+          sort={f.sort} order={f.order} onSort={(sort, order) => set({ sort, order })} go={go} reload={refresh} loading={list.loading && !list.data}
+          allIds={allIds} download={download} newFolderRef={newFolderRef} />
+      )}
+      {!projectId && list.data && (
         <div className="card scroll">
           {list.data.items.length === 0 ? (
             <div className="empty">{filtered ? "No files match these filters." : current ? "No files in this folder yet." : "No files here yet."}</div>
