@@ -5,6 +5,7 @@ import { MouseEvent as RMouseEvent, useCallback, useEffect, useMemo, useRef, use
 import { useNavigate } from "react-router-dom";
 import { api, BulkResult, day, FileRow, Folder, ItemRef, Project, size } from "./api";
 import { TypeTag, useApp } from "./ctx";
+import RequestDownload, { Ask } from "./RequestDownload";
 import { Icon } from "./ui";
 
 type Entry = { key: string; kind: "file" | "folder"; id: string; name: string; file?: FileRow; folder?: Folder };
@@ -25,7 +26,9 @@ const plural = (n: number, one: string, many = one + "s") => `${n} ${n === 1 ? o
 const SHORTCUTS: [string, string][] = [["↑ / ↓", "Move the selection (← / → in grid view)"], ["Shift+↑ / ↓", "Extend the selection"], ["Ctrl+↑ / ↓, then Space", "Move without selecting, then add or remove an item"], ["Home / End / PageUp / PageDown", "Jump (add Shift to select the range)"], ["Type letters", "Jump to the item that starts with them"], ["Ctrl+A", "Select all shown"], ["Ctrl+I", "Invert selection"], ["Ctrl+Shift+N", "New folder"], ["Alt+Enter", "Properties"], ["F5", "Refresh"], ["Esc", "Clear selection / close"], ["F2", "Rename"], ["Delete", "Move to the trash"], ["Ctrl+C / Ctrl+X / Ctrl+V", "Copy, cut, paste"], ["Enter", "Open"], ["Backspace", "Up one folder"], ["Ctrl+F", "Search"], ["Shift+click / Ctrl+click", "Select a range / add to selection"], ["?", "This list"]];
 
 export default function Explorer(p: Props) {
-  const { toast, confirm, ask } = useApp();
+  const { toast, confirm, ask, me } = useApp();
+  const isAdmin = me.system_role === "admin";
+  const [req, setReq] = useState<Ask | null>(null);
   const nav = useNavigate();
   const { project, folders, files, folderId } = p;
   const flat = !project; // "All files": files from every project, no folders
@@ -69,6 +72,19 @@ export default function Explorer(p: Props) {
     remove: (e: Entry) => (e.kind === "file" ? !!e.file?.can_edit : manageFolders),
     move: (e: Entry) => !flat && (e.kind === "file" ? !!e.file?.can_edit : manageFolders),
     copy: (e: Entry) => e.kind === "file" && e.file?.status === "ready" && !e.file.linked,
+  };
+  // Download: administrators download freely; everyone else needs an approved request.
+  const dlOk = (e: Entry) => e.kind === "file" && e.file?.status === "ready" && (e.file.download === "free" || e.file.download === "granted");
+  const needsRequest = (e: Entry) => e.kind === "folder" || (e.file?.status === "ready" && e.file.download === "none");
+  const projectOf = (e: Entry) => (e.kind === "file" ? e.file!.project.id : project?.id);
+  const canAsk = !isAdmin && chosen.length > 0 && chosen.some(needsRequest) && new Set(chosen.map(projectOf)).size === 1;
+  const askDownload = (whole = false) => {
+    if (whole && project) { setReq({ projectId: project.id, fileIds: [], folderIds: [], whole: true, summary: `Every file in “${project.name}”` }); return; }
+    const list = chosen.filter(needsRequest);
+    if (!list.length) return;
+    const files = list.filter((e) => e.kind === "file"), dirs = list.filter((e) => e.kind === "folder");
+    setReq({ projectId: projectOf(list[0])!, fileIds: files.map((e) => e.id), folderIds: dirs.map((e) => e.id), whole: false,
+      summary: [files.length && plural(files.length, "file"), dirs.length && `everything in ${plural(dirs.length, "folder")}`].filter(Boolean).join(" and ") });
   };
   const allow = (fn: (e: Entry) => boolean) => chosen.length > 0 && chosen.every(fn);
 
@@ -151,7 +167,7 @@ export default function Explorer(p: Props) {
     if (c.mode === "cut") clipboard = null;
     send(c.mode === "cut" ? "move" : "copy", c.items, project.id, folderId);
   };
-  const download = () => { if (one?.file) p.download(one.file); };
+  const download = () => { if (one && dlOk(one)) p.download(one.file!); };
   const selectAllShown = () => setSel(new Set(entries.map((e) => e.key)));
   const selectAllInFolder = () => run(async () => {
     const ids = await p.allIds();
@@ -288,7 +304,8 @@ export default function Explorer(p: Props) {
     ]
     : [
       { id: "open", label: "Open", run: () => one && open(one), ok: !!one, why: "Select one item to open" },
-      { id: "dl", label: "Download", run: download, ok: !!one?.file && one.file.status === "ready", why: "Select one ready file", sep: false },
+      { id: "dl", label: "Download", run: download, ok: !!one && dlOk(one), why: isAdmin ? "Select one ready file" : "Needs approval: use Request download", sep: false },
+      ...(isAdmin ? [] : [{ id: "ask", label: "Request download…", run: () => askDownload(), ok: canAsk, why: "Select files or folders you cannot download yet" }]),
       { id: "rename", label: "Rename", run: () => startRename(), ok: !!one && can.rename(one), why: one ? "You cannot rename this" : "Select one item", sep: true },
       { id: "cut", label: "Cut", run: () => copyToClip("cut"), ok: allow(can.move), why: "You cannot move this" },
       { id: "copy", label: "Copy", run: () => copyToClip("copy"), ok: allow(can.copy), why: "Only ready files can be copied" },
@@ -311,7 +328,9 @@ export default function Explorer(p: Props) {
           <button className="btn sm" disabled={!one || !can.rename(one)} title={tip(!!one && can.rename(one), one ? "You cannot rename this" : "Select one item to rename", "Rename (F2)")} onClick={() => startRename()}>Rename</button>
           <button className="btn sm" disabled={none || !allow(can.move)} title={tip(!none && allow(can.move), flat ? "Open a project to move its files" : none ? "Select items to move" : "You cannot move this", "Move to…")} onClick={() => setPicker("move")}>Move to</button>
           <button className="btn sm" disabled={none || !allow(can.copy)} title={tip(!none && allow(can.copy), none ? "Select files to copy" : "Only ready files can be copied", "Copy to…")} onClick={() => setPicker("copy")}>Copy to</button>
-          <button className="btn sm" disabled={!one?.file || one.file.status !== "ready"} title={one?.file ? "Download" : "Select one file to download"} onClick={download}>Download</button>
+          {(isAdmin || (one && dlOk(one))) && <button className="btn sm" disabled={!one || !dlOk(one)} title={one?.file ? "Download" : "Select one file to download"} onClick={download}>Download</button>}
+          {!isAdmin && <button className="btn sm" disabled={!canAsk} title={canAsk ? "Ask for permission to download the selected items" : "Select files or folders you cannot download yet (from one project)"} onClick={() => askDownload()}>Request download</button>}
+          {!isAdmin && project && <button className="btn sm" title="Ask for every file in this project" onClick={() => askDownload(true)}>Request whole project</button>}
           <button className="btn sm danger" disabled={none || !allow(can.remove)} title={tip(!none && allow(can.remove), none ? "Select items to delete" : "You do not have permission to delete this", "Delete (Del)")} onClick={() => remove()}>Delete</button>
           <span className="grow" />
           {clipboard && canAdd && <button className="btn sm" onClick={paste} title="Paste (Ctrl+V)">Paste {clipboard.items.length}</button>}
@@ -362,7 +381,7 @@ export default function Explorer(p: Props) {
               const label = renaming === e.key
                 ? <input className="xp-edit" autoFocus value={draft} aria-label="New name" maxLength={200} onFocus={(x) => x.currentTarget.select()} onClick={(x) => x.stopPropagation()} onChange={(x) => setDraft(x.target.value)}
                     onBlur={() => commitRename(e)} onKeyDown={(x) => { if (x.key === "Enter") x.currentTarget.blur(); if (x.key === "Escape") { x.stopPropagation(); setRenaming(null); } }} />
-                : <span className="xp-name" title={e.name}>{e.name}{e.file?.status === "processing" && <> <span className="pill warn">Processing</span></>}{e.file?.status === "rejected" && <> <span className="pill bad">Rejected</span></>}{e.file?.linked && <> <span className="pill">Google Sheet</span></>}</span>;
+                : <span className="xp-name" title={e.name}>{e.name}{e.file?.status === "processing" && <> <span className="pill warn">Processing</span></>}{e.file?.status === "rejected" && <> <span className="pill bad">Rejected</span></>}{e.file?.download === "pending" && <> <span className="pill warn" title="You asked to download this. It is waiting for approval.">Requested</span></>}{e.file?.download === "granted" && <> <span className="pill good" title="You may download this file for now">Download open</span></>}{e.file?.linked && <> <span className="pill">Google Sheet</span></>}</span>;
               return (
                 <div key={e.key} role="option" aria-selected={on} data-key={e.key} className={"xp-row item" + (flat ? " flat" : "") + (cursor === e.key ? " cur" : "") + (on ? " sel" : "") + (dropOn === e.id ? " drop" : "")} draggable={renaming !== e.key}
                   onClick={(ev) => { ev.stopPropagation(); select(e, ev); }} onDoubleClick={() => open(e)} onContextMenu={(ev) => context(ev, e)}
@@ -395,6 +414,7 @@ export default function Explorer(p: Props) {
       {picker && <Picker mode={picker} project={project} folders={folders} current={folderId} count={chosen.length} moving={chosen.filter((e) => e.kind === "folder").map((e) => e.id)}
         onClose={() => setPicker(null)} onPick={(projectId, dest, onConflict) => { setPicker(null); send(picker, chosen.map(ref), projectId, dest, onConflict); }} />}
       {help && <Help onClose={() => setHelp(false)} />}
+      {req && <RequestDownload ask={req} onClose={() => setReq(null)} onDone={() => { setSel(new Set()); p.reload(); window.dispatchEvent(new Event("dh-downloads")); }} />}
     </div>
   );
 }

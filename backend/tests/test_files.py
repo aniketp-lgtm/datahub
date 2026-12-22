@@ -56,7 +56,8 @@ def test_download_signed_link(w):
     content = docx_bytes("download me")
     fid = w.upload(w.emp, content=content).json()["id"]
     assert w.outsider.get(f"/api/files/{fid}/download").status_code == 404
-    r = w.emp2.get(f"/api/files/{fid}/download")
+    assert w.emp2.get(f"/api/files/{fid}/download").status_code == 403   # needs an approved request
+    r = w.admin.get(f"/api/files/{fid}/download")
     assert r.status_code == 200
     from fastapi.testclient import TestClient
     from app.main import app
@@ -77,7 +78,7 @@ def test_versions(w):
     assert d["current_version"] == 2 and [v["version_no"] for v in d["versions"]] == [2, 1]
     assert w.emp.get("/api/files?q=pelican").json()["total"] == 1
     assert w.emp.get("/api/files?q=walrus").json()["total"] == 0   # search follows the current version
-    assert w.emp.get(f"/api/files/{fid}/download?version=1").status_code == 200
+    assert w.admin.get(f"/api/files/{fid}/download?version=1").status_code == 200
 
 
 def test_rename_and_tags(w):

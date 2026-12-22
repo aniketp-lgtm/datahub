@@ -180,13 +180,15 @@ def save_notifications(body: NotificationPrefsIn, user: User = Depends(current_u
 # ---- my access (read-only) ----
 
 def _can(db: Session, user: User, p: Project) -> list[dict]:
+    viewer = user
     """What this person can do in a project, worked out by the same rules the rest of the site uses."""
     lv = perm.level(db, user, p)
     upload = perm.can_upload(db, user, p)
     pm = lv >= perm.PROJECT_MANAGER
     return [
         {"key": "view", "label": "View", "on": lv >= perm.MEMBER, "note": "See the project and search its files."},
-        {"key": "download", "label": "Download", "on": lv >= perm.MEMBER, "note": "Download files and earlier versions."},
+        {"key": "download", "label": "Download", "on": viewer.system_role == "admin",
+         "note": "Administrators download freely. Everyone else asks for approval first (Downloads page)."},
         {"key": "upload", "label": "Upload", "on": upload, "note": "Add files and new versions."},
         {"key": "edit", "label": "Edit", "on": upload,
          "note": "Rename, tag and move " + ("any file." if pm else "your own uploads.")},

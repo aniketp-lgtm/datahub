@@ -11,6 +11,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from .. import audit
+from .. import downloads as dl
 from .. import permissions as perm
 from ..db import get_db
 from ..extract import file_type_for
@@ -373,7 +374,7 @@ def copy_items(body: Destination, background: BackgroundTasks, user: User = Depe
 
 def _perms_for_file(db: Session, user: User, f: File) -> dict:
     edit = files_router._can_edit(db, user, f)
-    return {"view": True, "download": f.status == "ready", "rename": edit, "move": edit, "delete": edit,
+    return {"view": True, "download": f.status == "ready" and dl.can_download(db, user, f), "rename": edit, "move": edit, "delete": edit,
             "copy": f.status == "ready" and f.link is None}
 
 

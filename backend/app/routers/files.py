@@ -11,7 +11,7 @@ from sqlalchemy import func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from .. import audit, preview as preview_mod
+from .. import audit, downloads as dl, preview as preview_mod
 from .. import permissions as perm
 from ..config import get_settings
 from ..db import get_db
@@ -255,8 +255,10 @@ def list_files(
         stmt = stmt.order_by(direction, File.id)
     rows = db.execute(stmt.offset((page - 1) * page_size).limit(page_size)).all()
     items = []
+    dstate = dl.states(db, user, [f.id for f, _ in rows])
     for f, snip in rows:
         item = file_out(f, can_edit=_can_edit(db, user, f))
+        item["download"] = dstate[f.id]
         item["snippet"] = snip if snip and "[[" in snip else None
         items.append(item)
     return {"items": items, "total": total, "page": page, "page_size": page_size}
@@ -347,6 +349,7 @@ def raw_download(token: str):
 def file_detail(file_id: uuid.UUID, user: User = Depends(current_user), db: Session = Depends(get_db)):
     f = _get_file(db, user, file_id, include_deleted=True)
     out = file_out(f, can_edit=_can_edit(db, user, f))
+    out["download"] = dl.states(db, user, [f.id])[f.id]
     out["versions"] = [{"version_no": v.version_no, "size_bytes": v.size_bytes, "uploaded_at": v.uploaded_at,
                         "uploader": v.uploader.name} for v in reversed(f.versions)]
     out["text_preview"] = (f.extracted_text or "")[:3000] or None
@@ -361,6 +364,10 @@ def download(file_id: uuid.UUID, version: int | None = None, user: User = Depend
     f = _get_file(db, user, file_id)
     if f.status != "ready":
         raise HTTPException(409, "This file is not available for download")
+    if not dl.can_download(db, user, f):
+        audit.log(db, user, "Refused: download", project_id=f.project_id, file_id=f.id, detail=f.name)
+        db.commit()
+        raise HTTPException(403, "Downloading needs approval. Use “Request download” first.")
     key = f.storage_key
     if version is not None and version != f.current_version:
         v = db.scalar(select(FileVersion).where(FileVersion.file_id == f.id, FileVersion.version_no == version))

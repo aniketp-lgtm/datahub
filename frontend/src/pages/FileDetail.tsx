@@ -4,6 +4,7 @@ import { api, day, FileRow, Finding, Folder, size, TYPE_LABEL, when } from "../a
 import FindingCard from "../Finding";
 import MappingPanel from "../Mapping";
 import Preview from "../Preview";
+import RequestDownload from "../RequestDownload";
 import SheetEditor from "../SheetEditor";
 import { Status, TypeTag, useApp, useLoad } from "../ctx";
 
@@ -11,7 +12,8 @@ type Detail = FileRow & { versions: { version_no: number; size_bytes: number; up
 
 export default function FileDetail() {
   const { fileId } = useParams();
-  const { toast, confirm } = useApp();
+  const { toast, confirm, me } = useApp();
+  const [asking, setAsking] = useState(false);
   const navigate = useNavigate();
   const file = useLoad<Detail>(() => api(`/files/${fileId}`), [fileId]);
   useEffect(() => {
@@ -67,7 +69,9 @@ export default function FileDetail() {
           {trashed && <span className="pill bad">In trash</span>}
         </div>
         <div className="row">
-          {!trashed && <button className="btn pri" disabled={d.status !== "ready"} onClick={() => download()}>{d.linked ? "Download a copy" : "Download"}</button>}
+          {!trashed && (d.download === "free" || d.download === "granted") && <button className="btn pri" disabled={d.status !== "ready"} onClick={() => download()}>{d.linked ? "Download a copy" : "Download"}</button>}
+          {!trashed && d.download === "none" && me.system_role !== "admin" && <button className="btn pri" disabled={d.status !== "ready"} onClick={() => setAsking(true)}>Request download</button>}
+          {!trashed && d.download === "pending" && <button className="btn" disabled title="Waiting for approval. See the Downloads page.">Download requested</button>}
           {!trashed && d.can_edit && <button className="btn" onClick={() => { setName(d.name); setTags(d.tags.join(", ")); setEditing(!editing); }}>Rename or tag</button>}
           {!trashed && d.can_edit && !d.linked && <><input ref={input} type="file" hidden onChange={(e) => e.target.files?.[0] && newVersion(e.target.files[0])} /><button className="btn" onClick={() => input.current?.click()}>Upload new version</button></>}
           {!trashed && d.can_edit && <button className="btn danger" onClick={async () => (await confirm("It can be restored from the trash for 30 days.", { title: `Move “${d.name}” to the trash?`, action: "Move to trash", danger: true })) && act(() => api(`/files/${d.id}`, { method: "DELETE" }), "Moved to trash", () => navigate(`/projects/${d.project.id}`))}>Move to trash</button>}
@@ -105,7 +109,7 @@ export default function FileDetail() {
                   <tr key={v.version_no}>
                     <th scope="row">v{v.version_no}{v.version_no === d.current_version && <> <span className="pill good">Current</span></>}</th>
                     <td>{v.uploader}</td><td className="num">{when(v.uploaded_at)}</td><td className="num">{size(v.size_bytes)}</td>
-                    <td>{!trashed && d.status === "ready" && <button className="btn sm" onClick={() => download(v.version_no)}>Download</button>}</td>
+                    <td>{!trashed && d.status === "ready" && (d.download === "free" || d.download === "granted") && <button className="btn sm" onClick={() => download(v.version_no)}>Download</button>}</td>
                   </tr>
                 ))}
               </tbody>
@@ -132,6 +136,7 @@ export default function FileDetail() {
           </div>
         </aside>
       </div>
+    {asking && <RequestDownload ask={{ projectId: d.project.id, fileIds: [d.id], folderIds: [], whole: false, summary: `“${d.name}”` }} onClose={() => setAsking(false)} onDone={() => { file.reload(); window.dispatchEvent(new Event("dh-downloads")); }} />}
     </>
   );
 }

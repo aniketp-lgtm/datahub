@@ -393,6 +393,43 @@ class SearchHistory(Base):
     __table_args__ = (Index("ix_search_history_user", "user_id", "last_used_at"),)
 
 
+class DownloadRequest(Base):
+    """A request to download files. It climbs project manager, manager, administrator; each file in it
+    is decided on its own, so approvers can approve some and refuse others."""
+    __tablename__ = "download_requests"
+    id: Mapped[uuid.UUID] = pk()
+    user_id: Mapped[uuid.UUID] = fk("users.id", ondelete="CASCADE", index=True)
+    project_id: Mapped[uuid.UUID] = fk("projects.id", ondelete="CASCADE", index=True)
+    reason: Mapped[str] = mapped_column(Text, default="")
+    days: Mapped[int] = mapped_column(Integer, default=7)  # how long a granted download stays open
+    whole_project: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    user: Mapped[User] = relationship()
+    project: Mapped[Project] = relationship()
+    items: Mapped[list["DownloadItem"]] = relationship(cascade="all, delete-orphan", back_populates="request")
+
+
+class DownloadItem(Base):
+    __tablename__ = "download_items"
+    id: Mapped[uuid.UUID] = pk()
+    request_id: Mapped[uuid.UUID] = fk("download_requests.id", ondelete="CASCADE", index=True)
+    file_id: Mapped[uuid.UUID] = fk("files.id", ondelete="CASCADE", index=True)
+    stage: Mapped[str] = mapped_column(String(20))   # who has to decide next: project_manager, manager, admin
+    state: Mapped[str] = mapped_column(String(20), default="pending")  # pending, granted, denied, cancelled
+    trail: Mapped[list] = mapped_column(JSONB, default=list)  # [{stage, by, name, decision, note, at}]
+    granted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    revoked_by: Mapped[uuid.UUID | None] = fk("users.id", nullable=True)
+    request: Mapped[DownloadRequest] = relationship(back_populates="items")
+    file: Mapped[File] = relationship()
+    __table_args__ = (
+        CheckConstraint("state in ('pending', 'granted', 'denied', 'cancelled')", name="ck_download_item_state"),
+        CheckConstraint("stage in ('project_manager', 'manager', 'admin')", name="ck_download_item_stage"),
+        Index("ix_download_items_file_state", "file_id", "state"),
+    )
+
+
 class ConsentRecord(Base):
     """Append-only record of notices accepted and consent withdrawn."""
     __tablename__ = "consent_records"

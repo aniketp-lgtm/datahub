@@ -119,7 +119,7 @@ def test_my_access_matches_the_real_permissions(w):
     emp = w.emp.get("/api/settings/access").json()
     assert [p["name"] for p in emp["projects"]] == ["Alpha"]               # not Beta
     on = {c["key"]: c["on"] for c in emp["projects"][0]["can"]}
-    assert on == {"view": True, "download": True, "upload": True, "edit": True, "delete": True, "manage": False}
+    assert on == {"view": True, "download": False, "upload": True, "edit": True, "delete": True, "manage": False}
     assert emp["projects"][0]["role"] == "Upload" and emp["projects"][0]["granted_at"]
     on2 = {c["key"]: c["on"] for c in w.emp2.get("/api/settings/access").json()["projects"][0]["can"]}
     assert on2["upload"] is False and on2["delete"] is False and on2["view"] is True

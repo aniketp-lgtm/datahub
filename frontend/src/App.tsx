@@ -14,6 +14,7 @@ import Access from "./pages/Access";
 import Users from "./pages/Users";
 import Audit from "./pages/Audit";
 import Dashboard from "./pages/Dashboard";
+import Downloads from "./pages/Downloads";
 import Duplicates from "./pages/Duplicates";
 import Model from "./pages/Model";
 import Notifications from "./pages/Notifications";
@@ -60,7 +61,15 @@ export default function App() {
     api("/access-requests").then((d) => setPending(d.to_decide.length)).catch(() => {});
   }, [canManage, location.pathname]);
 
+  const [dlWaiting, setDlWaiting] = useState(0);
   const signedIn = !!me;
+  useEffect(() => {
+    if (!signedIn) return;
+    const load = () => api("/download-requests/count").then((d) => setDlWaiting(d.waiting)).catch(() => {});
+    load();
+    window.addEventListener("dh-downloads", load);
+    return () => window.removeEventListener("dh-downloads", load);
+  }, [signedIn, location.pathname]);
   useEffect(() => {
     if (!signedIn) return;
     api("/duplicates").then((d) => setDupes(d.length)).catch(() => {});
@@ -165,6 +174,7 @@ export default function App() {
           {item("/files", "files", "All files")}
           {item("/contacts", "contacts", "Common contacts")}
           {item("/notifications", "bell", "Notifications", unread, true)}
+          {item("/downloads", "files", "Downloads", dlWaiting)}
           {(canManage || dupes > 0) && item("/duplicates", "duplicates", "Duplicates", dupes)}
           {item("/trash", "trash", "Trash")}
           {canManage && <div className="sec">MANAGE</div>}
@@ -207,6 +217,7 @@ export default function App() {
             <Route path="/notifications" element={<Notifications onChange={refreshUnread} />} />
             <Route path="/registers" element={me.system_role === "admin" ? <Registers /> : <Navigate to="/" />} />
             <Route path="/access" element={canManage ? <Access /> : <Navigate to="/" />} />
+            <Route path="/downloads" element={<Downloads />} />
             <Route path="/dashboard" element={canManage ? <Dashboard /> : <Navigate to="/" />} />
             <Route path="/audit" element={canManage ? <Audit /> : <Navigate to="/" />} />
             <Route path="/users" element={me.system_role === "admin" ? <Users /> : <Navigate to="/" />} />
