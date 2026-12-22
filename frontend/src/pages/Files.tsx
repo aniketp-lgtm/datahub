@@ -58,7 +58,12 @@ export default function Files() {
   const set = (patch: Partial<typeof blank>) => { setF({ ...f, ...patch }); setPage(1); };
   const filtered = JSON.stringify({ ...f, sort: "", order: "" }) !== JSON.stringify({ ...blank, sort: "", order: "" });
 
-  const refresh = () => { list.reload(); facets.reload(); project.reload(); folders.reload(); };
+  const refresh = () => { list.reload(); facets.reload(); project.reload(); folders.reload(); window.dispatchEvent(new Event("dh-upload")); };
+  useEffect(() => {
+    const again = () => { list.reload(); project.reload(); };
+    window.addEventListener("dh-files-changed", again);
+    return () => window.removeEventListener("dh-files-changed", again);
+  }, [list.reload, project.reload]);
   const send = async (file: File, onSameName: "ask" | "keep_both") => {
     const form = new FormData();
     form.append("file", file);
@@ -67,6 +72,7 @@ export default function Files() {
     if (folderId) form.append("folder_id", folderId);
     try {
       const r = await api(`/projects/${projectId}/files`, { method: "POST", form });
+      if (r.id) window.dispatchEvent(new CustomEvent("dh-upload", { detail: { id: r.id, name: file.name } }));
       toast(r.also_in?.length ? `${file.name} uploaded. The same file is also in: ${r.also_in.join(", ")}` : `${file.name} uploaded`);
     } catch (err) {
       const e = err as ApiError;

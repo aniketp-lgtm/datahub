@@ -187,7 +187,7 @@ def _add_file(db: Session, project: Project, folder: Folder | None, uploader: Us
         f.tags.append(tag)
     audit.log(db, uploader, "File uploaded", project_id=project.id, file_id=f.id, detail=name)
     db.commit()
-    process_file(f.id)  # one at a time, so later files are compared with earlier ones
+    process_file(f.id, quiet=True)  # one at a time, so later files are compared with earlier ones
     return f
 
 

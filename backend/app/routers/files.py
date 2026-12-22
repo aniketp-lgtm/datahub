@@ -271,6 +271,15 @@ def facets(project_id: uuid.UUID | None = None, user: User = Depends(current_use
     return {"uploaders": [{"id": u.id, "name": u.name} for u in uploaders], "tags": list(tags)}
 
 
+@router.get("/files/processing")
+def my_processing(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """The person's own files that are still being checked, so the site can tell them when each one is done."""
+    rows = db.execute(select(File.id, File.name).where(File.uploaded_by == user.id, File.status == "processing",
+                                                       File.deleted_at.is_(None))
+                      .order_by(File.updated_at.desc()).limit(50)).all()
+    return [{"id": r.id, "name": r.name} for r in rows]
+
+
 @router.get("/trash")
 def list_trash(user: User = Depends(current_user), db: Session = Depends(get_db)):
     """Trashed files in projects where the user is level 2+, plus their own."""

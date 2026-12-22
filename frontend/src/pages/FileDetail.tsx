@@ -14,6 +14,10 @@ export default function FileDetail() {
   const { toast, confirm } = useApp();
   const navigate = useNavigate();
   const file = useLoad<Detail>(() => api(`/files/${fileId}`), [fileId]);
+  useEffect(() => {
+    window.addEventListener("dh-files-changed", file.reload);
+    return () => window.removeEventListener("dh-files-changed", file.reload);
+  }, [file.reload]);
   const [editing, setEditing] = useState(false);
   const [name, setName] = useState("");
   const [tags, setTags] = useState("");

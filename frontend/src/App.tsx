@@ -76,10 +76,44 @@ export default function App() {
     return () => window.clearInterval(t);
   }, [signedIn, location.pathname, refreshUnread]);
 
-  const toast = useCallback((m: string) => {
+  const toast = useCallback((m: string, ms = 4000) => {
     setToastMsg(m);
-    window.setTimeout(() => setToastMsg((cur) => (cur === m ? "" : cur)), 4000);
+    window.setTimeout(() => setToastMsg((cur) => (cur === m ? "" : cur)), ms);
   }, []);
+
+  // Tells the uploader when a file they sent has finished processing, wherever they are on the site.
+  const watching = useRef(new Map<string, string>());
+  const keepWatching = useRef(0);
+  const checkProcessing = useCallback(async () => {
+    try {
+      const now: { id: string; name: string }[] = await api("/files/processing");
+      const ids = new Set(now.map((x) => x.id));
+      now.forEach((x) => watching.current.set(x.id, x.name));
+      for (const [id, name] of [...watching.current]) {
+        if (ids.has(id)) continue;
+        watching.current.delete(id);
+        try {
+          const d = await api(`/files/${id}`);
+          toast(d.status === "ready" ? `“${name}” is ready` : d.status === "rejected" ? `“${name}” was rejected. ${d.status_note}` : `“${name}” finished processing`, 8000);
+        } catch { /* deleted in the meantime */ }
+        refreshUnread();
+        window.dispatchEvent(new Event("dh-files-changed"));
+      }
+    } catch { /* offline: try again on the next tick */ }
+  }, [toast, refreshUnread]);
+  useEffect(() => {
+    if (!signedIn) return;
+    checkProcessing();
+    const kick = (e: Event) => {
+      const d = (e as CustomEvent).detail;
+      if (d?.id) watching.current.set(d.id, d.name);  // known from the start, so even a very quick file is announced
+      keepWatching.current = Date.now() + 120000;
+      checkProcessing();
+    };
+    window.addEventListener("dh-upload", kick);
+    const t = window.setInterval(() => { if (watching.current.size > 0 || Date.now() < keepWatching.current) checkProcessing(); }, 3000);
+    return () => { window.removeEventListener("dh-upload", kick); window.clearInterval(t); };
+  }, [signedIn, checkProcessing]);
 
   const confirm = useCallback<Ctx["confirm"]>((message, opts) => new Promise((resolve) => {
     setDialog({ kind: "confirm", message, title: opts?.title ?? "Are you sure?", action: opts?.action ?? "Confirm", danger: !!opts?.danger,

@@ -125,3 +125,12 @@ def test_extraction_formats():
     b = io.BytesIO(); p.save(b); b.seek(0)
     assert "Roadmap slide" in extract_text("a.pptx", "presentation", b.getvalue())
     assert extract_text("a.mp3", "audio", b"x") is None
+
+
+def test_uploader_is_told_when_a_file_is_ready(w):
+    fid = w.upload(w.emp, name="notes.csv", content=b"a,b\n1,2\n").json()["id"]
+    assert all(i["id"] != fid for i in w.emp.get("/api/files/processing").json())     # already done in tests
+    items = w.emp.get("/api/notifications").json()
+    items = items["items"] if isinstance(items, dict) else items
+    assert any(n["title"] == "notes.csv is ready" and n["link"] == f"/files/{fid}" for n in items)
+    assert w.emp2.get("/api/files/processing").json() == []

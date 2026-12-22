@@ -16,9 +16,9 @@ from .storage import get_storage
 log = logging.getLogger("datahub.processing")
 
 
-def process_file(file_id: uuid.UUID, resync: bool = False) -> None:
+def process_file(file_id: uuid.UUID, resync: bool = False, quiet: bool = False) -> None:
     """`resync`: the copy of a linked Google Sheet changed. The same checks run again, without
-    repeating log lines and notifications each time."""
+    repeating log lines and notifications each time. `quiet`: no "ready" notice (bulk loading of sample data)."""
     with SessionLocal() as db:
         f = db.get(File, file_id)
         if f is None or f.deleted_at is not None:
@@ -31,6 +31,9 @@ def process_file(file_id: uuid.UUID, resync: bool = False) -> None:
         else:
             f.status, f.status_note = "rejected", "No virus scanner is configured"
             audit.log(db, None, "File rejected", project_id=f.project_id, file_id=f.id, detail=f.status_note)
+            if not quiet:
+                notify.send(db, [f.uploaded_by], "file_rejected", f"{f.name} was rejected", f.status_note,
+                            f"/files/{f.id}")
             db.commit()
             return
         # 2. Text extraction. A failure still leaves the file usable by name and tags.
@@ -48,6 +51,9 @@ def process_file(file_id: uuid.UUID, resync: bool = False) -> None:
             audit.log(db, None, "Text extraction failed", project_id=f.project_id, file_id=f.id, detail=f.name)
         # 3. The search index is a generated column, so saving the text indexes it.
         f.status, f.status_note, f.updated_at = "ready", "", now()
+        if not resync and not quiet:
+            notify.send(db, [f.uploaded_by], "file_ready", f"{f.name} is ready",
+                        f"Checked and added to {f.project.name}.", f"/files/{f.id}")
         db.commit()
         # 4. Duplicate checks: findings are recorded for a person to decide; nothing is removed.
         try:
