@@ -115,6 +115,13 @@ def search(db: Session, project_id, q: str, filters: dict, page: int, page_size:
                                           File.status == "ready", File.deleted_at.is_(None))
                        .order_by(File.updated_at.desc())).all()
     maps = {m.file_id: m for m in db.scalars(select(FileMapping).where(FileMapping.project_id == project_id))}
+    for f in files[:MAX_FILES]:  # a file checked by older matching rules is matched again first
+        m = maps.get(f.id)
+        if m is not None and m.detail.get("matching") != cm.MATCHING:
+            cm.map_file(db, f)
+            db.commit()
+            maps[f.id] = db.get(FileMapping, f.id)
+    maps = {k: v for k, v in maps.items() if v is not None}
     usable = [f for f in files if f.id in maps]  # columns not matched yet are simply not searchable
     review = [f for f in usable if maps[f.id].status == "needs_review"]
     skipped = [f for f in files if f.id not in maps]

@@ -276,3 +276,18 @@ def test_a_file_checked_by_older_rules_is_checked_again_when_opened(w):
         db.commit()
     cols = {c["column"]: c for c in w.emp.get(f"/api/files/{fid}/mapping").json()["sheets"][0]["columns"]}
     assert cols["City / Town"]["variable"] == "city" and cols["City / Town"]["how"] == "auto"
+
+
+def test_search_uses_automatic_matches_and_waits_for_approval_on_doubtful_ones(w):
+    publish(w.pm, w)
+    w.upload(w.emp, name="s.csv", content=csv([["id", "Full name", "City / Town", "state", "worth"],
+                                                [1, "Ada", "Porto", "active", 100], [2, "Ben", "Lisbon", "inactive", 500],
+                                                [3, "Cy", "Faro", "active", 900]]))
+    url = f"/api/projects/{w.p1}/records"
+    by_city = w.emp.post(url, json={"filters": {"city": {"contains": "por"}}}).json()
+    assert by_city["total"] == 1 and by_city["results"][0]["values"]["name"] == "Ada"      # "City / Town" matched itself
+    status = lambda: next(f for f in w.emp.post(url, json={}).json()["facets"] if f["name"] == "status")["options"]
+    assert [o["count"] for o in status()] == [0, 0]            # "state" is only suggested: not searchable yet
+    fid = w.emp.get(f"/api/files?project_id={w.p1}").json()["items"][0]["id"]
+    w.pm.put(f"/api/files/{fid}/mapping", json={"columns": {"state": "status"}})
+    assert [o["count"] for o in status()] == [2, 1]
