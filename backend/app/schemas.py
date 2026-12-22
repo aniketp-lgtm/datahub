@@ -79,12 +79,6 @@ class PublishIn(BaseModel):
     note: str = Field(default="", max_length=300)
 
 
-class RecordSearch(BaseModel):
-    q: str = Field("", max_length=200)
-    filters: dict[str, dict] = Field(default_factory=dict, max_length=60)
-    page: int = Field(1, ge=1, le=10_000)
-
-
 class MappingIn(BaseModel):
     # column name -> variable name, or null for "not part of the model"
     columns: dict[str, str | None]

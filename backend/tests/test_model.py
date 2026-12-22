@@ -145,31 +145,6 @@ def test_template_is_a_valid_model(w):
     assert errors == [] and len(variables) == 8
 
 
-def test_record_search_uses_the_model_and_respects_access(w):
-    url = f"/api/projects/{w.p1}/records"
-    assert w.emp.post(url, json={}).json() == {"model": None, "project": {"id": str(w.p1), "name": w.emp.post(url, json={}).json()["project"]["name"], "can_manage": False}}
-    publish(w.pm, w)
-    data = [["ID", "Full name", "Town", "status", "value", "Notes"],
-            [1, "Ada", "Porto", "active", 100, "x"], [2, "Ben", "Lisbon", "inactive", 500, ""],
-            [3, "Cy", "Faro", "active", 900, ""]]
-    w.upload(w.emp, name="contacts.csv", content=csv(data))
-    r = w.emp.post(url, json={}).json()
-    assert r["total"] == 3 and {f["name"] for f in r["facets"]} == {"contact_id", "name", "city", "status", "value"}
-    status = next(f for f in r["facets"] if f["name"] == "status")
-    assert status["options"] == [{"value": "active", "count": 2}, {"value": "inactive", "count": 1}]
-    assert r["files"]["needs_review"][0]["name"] == "contacts.csv"       # the Notes column is not matched
-    pick = lambda **f: w.emp.post(url, json={"filters": f}).json()
-    assert pick(status={"any": ["active"]})["total"] == 2
-    assert pick(status={"any": ["active"]}, value={"min": 200})["total"] == 1
-    assert pick(value={"max": 500})["total"] == 2
-    got = pick(status={"any": ["active"]}, city={"contains": "por"})
-    assert got["total"] == 1 and got["results"][0]["values"]["name"] == "Ada" and got["results"][0]["row"] == 2
-    # the options for a variable still show what is available when another variable is filtered
-    assert next(f for f in pick(status={"any": ["inactive"]})["facets"] if f["name"] == "status")["options"][0]["count"] == 2
-    assert w.emp.post(url, json={"q": "lisbon"}).json()["total"] == 1
-    assert w.outsider.post(url, json={}).status_code == 404
-
-
 def test_model_is_worked_out_from_any_tabs(w):
     from openpyxl import Workbook
     wb = Workbook()
@@ -278,34 +253,18 @@ def test_a_file_checked_by_older_rules_is_checked_again_when_opened(w):
     assert cols["City / Town"]["variable"] == "city" and cols["City / Town"]["how"] == "auto"
 
 
-def test_search_uses_automatic_matches_and_waits_for_approval_on_doubtful_ones(w):
-    publish(w.pm, w)
-    w.upload(w.emp, name="s.csv", content=csv([["id", "Full name", "City / Town", "state", "worth"],
-                                                [1, "Ada", "Porto", "active", 100], [2, "Ben", "Lisbon", "inactive", 500],
-                                                [3, "Cy", "Faro", "active", 900]]))
-    url = f"/api/projects/{w.p1}/records"
-    by_city = w.emp.post(url, json={"filters": {"city": {"contains": "por"}}}).json()
-    assert by_city["total"] == 1 and by_city["results"][0]["values"]["name"] == "Ada"      # "City / Town" matched itself
-    status = lambda: next(f for f in w.emp.post(url, json={}).json()["facets"] if f["name"] == "status")["options"]
-    assert [o["count"] for o in status()] == [0, 0]            # "state" is only suggested: not searchable yet
-    fid = w.emp.get(f"/api/files?project_id={w.p1}").json()["items"][0]["id"]
-    w.pm.put(f"/api/files/{fid}/mapping", json={"columns": {"state": "status"}})
-    assert [o["count"] for o in status()] == [2, 1]
-
-
-def test_a_file_missing_from_storage_is_reported_and_keeps_its_matches(w, monkeypatch):
-    from app import records
+def test_a_file_missing_from_storage_keeps_its_matches(w, monkeypatch):
     publish(w.pm, w)
     fid = w.upload(w.emp, name="s.csv", content=csv([["id", "Full name"], [1, "Ada"], [2, "Ben"], [3, "Cy"]])).json()["id"]
-    url = f"/api/projects/{w.p1}/records"
-    assert w.emp.post(url, json={}).json()["total"] == 3
-    records._cache.clear()
+    assert w.emp.get(f"/api/files/{fid}/mapping").json() is not None
 
     class Gone:
         def open(self, key):
             raise FileNotFoundError(key)
-    monkeypatch.setattr(records, "get_storage", lambda: Gone())
     monkeypatch.setattr(cm, "get_storage", lambda: Gone())
-    out = w.emp.post(url, json={}).json()
-    assert out["total"] == 0 and [f["name"] for f in out["files"]["unreadable"]] == ["s.csv"] and out["files"]["searched"] == 0
-    assert w.emp.get(f"/api/files/{fid}/mapping").json() is not None        # the earlier result is not thrown away
+    from app.db import SessionLocal
+    from app.models import File
+    with SessionLocal() as db:
+        cm.map_file(db, db.get(File, fid))                    # cannot read the file: nothing is thrown away
+        db.commit()
+    assert w.emp.get(f"/api/files/{fid}/mapping").json() is not None
