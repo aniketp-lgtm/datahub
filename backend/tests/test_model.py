@@ -268,3 +268,11 @@ def test_a_file_missing_from_storage_keeps_its_matches(w, monkeypatch):
         cm.map_file(db, db.get(File, fid))                    # cannot read the file: nothing is thrown away
         db.commit()
     assert w.emp.get(f"/api/files/{fid}/mapping").json() is not None
+
+
+def test_a_row_of_field_name_and_examples_names_the_columns():
+    from app.rows import parse_sheets
+    data = ('"Core intent, Expansion + Governance https://x.com/a","Institution / Campus Name, Bengaluru City University (BCU)",'
+            '"Campus Type, University, Medical College"\nCore A,BCU,University\nCore B,XY,Medical College\n').encode()
+    s = parse_sheets("o.csv", data)[0]
+    assert s.headers == ["Core intent", "Institution / Campus Name", "Campus Type"] and [r[1][1] for r in s.rows] == ["BCU", "XY"]

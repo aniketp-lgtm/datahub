@@ -97,6 +97,23 @@ def _find_header(rows: list[tuple[int, list[str]]], before: int | None = None) -
     return None
 
 
+def _lead(text: str) -> str:
+    """'Institution / Campus Name, Bengaluru City University (BCU), …' -> 'Institution / Campus Name'."""
+    return re.split(r"[,;\n]", text, maxsplit=1)[0].strip()[:60]
+
+
+def _template_row(rows: list[tuple[int, list[str]]]) -> int | None:
+    """A row near the top in which every filled cell reads 'Field name, example, example': it describes the columns
+    instead of holding data, and the part before the first comma is the column's name."""
+    for i, (_, cells) in enumerate(rows[:5]):
+        filled = [c for c in cells if c]
+        if len(filled) >= 3 and all("," in c and 1 <= len(_lead(c)) <= 60 and not _URL.match(_lead(c)) for c in filled):
+            nxt = [c for c in (rows[i + 1][1] if i + 1 < len(rows) else []) if c]
+            if not (nxt and all("," in c for c in nxt)):  # data whose cells all hold commas is not a description row
+                return i
+    return None
+
+
 def _example_name(text: str) -> str:
     """'e.g. Campus Type, University, Deemed University' -> 'Campus Type'."""
     t = _EG.sub("", text, count=1)
@@ -115,9 +132,13 @@ def _build(name: str, raw_rows) -> Sheet | None:
         width = max(width, len(cells))
         if len(rows) >= MAX_ROWS + 31:
             break
+    tpl = _template_row(rows)
     eg = _example_row(rows)
-    at = _find_header(rows, eg)  # a header comes before the examples that explain the columns
-    if at is None:  # no row of column names: the columns are named from the examples, or numbered
+    at = None if tpl is not None else _find_header(rows, eg)  # a header comes before the examples that explain it
+    if tpl is not None:  # a row of "Field name, example, example" cells names the columns and is not a record
+        headers = [_lead(c) if c else "" for c in rows[tpl][1]] + [""] * (width - len(rows[tpl][1]))
+        rows = rows[tpl + 1:]
+    elif at is None:  # no row of column names: the columns are named from the examples, or numbered
         headers, rows = [""] * width, (rows[eg:] if eg is not None else rows)
     else:
         headers = rows[at][1] + [""] * (width - len(rows[at][1]))

@@ -41,7 +41,7 @@ export default function MappingPanel({ fileId, projectId }: { fileId: string; pr
             <thead><tr><th>Column in the file</th><th>Variable in the model</th><th>Matched by</th></tr></thead>
             <tbody>{s.columns.map((c) => (
               <tr key={c.column}>
-                <td>{c.column}{c.samples && c.samples.length > 0 && <div className="small">e.g. {c.samples.join(", ")}</div>}</td>
+                <td>{c.column}{c.samples && c.samples.length > 0 && <div className="small">Values like: {c.samples.join(", ")}</div>}</td>
                 <td>{c.how === "empty" ? <span className="small">—</span> : c.how !== "none" ? (c.variable || <span className="small">Not part of the model</span>) : d.can_decide ? (
                   <select aria-label={`Variable for ${c.column}`} style={{ height: 34 }} value={value(c)} onChange={(e) => setChoice({ ...choice, [c.column]: e.target.value })}>
                     <option value="">Choose…</option>

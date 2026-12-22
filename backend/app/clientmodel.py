@@ -521,7 +521,7 @@ def _score(v: dict, column: str, samples: list[str]) -> tuple[float, float]:
 
 
 AUTO, ASK = 0.9, 0.62
-MATCHING = 3  # raise when the matching rules change: files are then re-checked the next time they are opened
+MATCHING = 4  # raise when the matching rules change: files are then re-checked the next time they are opened
 
 
 def suggest(columns: list[dict], samples: dict[int, list[str]], variables: list[dict], used: set[str]) -> None:
