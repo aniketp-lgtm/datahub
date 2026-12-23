@@ -130,7 +130,7 @@ export function RecordsPanel({ projectId, mode, onLoaded }: { projectId: string;
   const groups = visible.some((c) => c.group) ? visible.reduce<{ name: string; n: number }[]>((acc, c) => { const last = acc[acc.length - 1]; if (last && last.name === c.group) last.n++; else acc.push({ name: c.group, n: 1 }); return acc; }, []) : [];
 
   return (
-    <div className="stack" style={{ gap: 14 }}>
+    <div className="stack wide" style={{ gap: 14 }}>
       {!master && <div className="small"><Link to={`/projects/${d.project.id}`}>{d.project.name}</Link> / Search</div>}
       {!master && <div className="row between" style={{ flexWrap: "wrap" }}>
         <div>

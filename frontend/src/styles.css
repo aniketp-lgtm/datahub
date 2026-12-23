@@ -101,6 +101,8 @@ fieldset{border:none;margin:0;padding:0}
 .scrim{display:none}
 main{min-width:0}
 .page{padding:28px 36px 72px;display:flex;flex-direction:column;gap:20px;max-width:1360px;min-width:0}
+/* Pages that show tables or files use the whole width, so zooming out shows more of them */
+.page:has(.wide,.xp,table.sheet,.grid-table){max-width:none}
 .banner{background:var(--warn-soft);color:var(--warn);border:1px solid color-mix(in srgb,var(--warn) 22%,transparent);border-radius:var(--r);padding:8px 12px;font-size:13px}
 .crumb{font-size:13px;color:var(--muted);margin-bottom:-10px}
 .crumb a{color:var(--muted);text-decoration:none}
