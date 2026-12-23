@@ -302,6 +302,7 @@ class ModelVersion(Base):
     version_no: Mapped[int | None] = mapped_column(Integer)
     variables = mapped_column(JSONB, default=list)
     errors = mapped_column(JSONB, default=list)
+    report = mapped_column(JSONB, default=list, server_default=text("'[]'::jsonb"), nullable=False)  # what was made of each tab
     source: Mapped[str] = mapped_column(String(300), default="")
     note: Mapped[str] = mapped_column(String(300), default="")
     created_by: Mapped[uuid.UUID | None] = fk("users.id", nullable=True)

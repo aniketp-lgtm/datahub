@@ -3,8 +3,9 @@ import { Link, useParams } from "react-router-dom";
 import { api, when } from "../api";
 import { Status, useApp, useLoad } from "../ctx";
 
-type Variable = { priority?: number; name: string; label: string; type: string; unit: string; required: boolean; allowed: string[]; min: number | null; max: number | null; key: boolean; aliases: string[]; description: string };
-type Version = { version_no: number; source: string; note: string; created_at: string; by: string; variable_count: number; variables?: Variable[] };
+type Variable = { priority?: number; name: string; label: string; type: string; unit: string; required: boolean; allowed: string[]; min: number | null; max: number | null; key: boolean; aliases: string[]; description: string; group?: string; role?: string };
+type TabNote = { tab: string; role: string; rows: number; columns: number; note: string };
+type Version = { version_no: number; source: string; note: string; created_at: string; by: string; variable_count: number; variables?: Variable[]; report?: TabNote[] };
 type Changes = { added: string[]; removed: string[]; changed: { name: string; fields: { field: string; from: any; to: any }[] }[] };
 type Data = {
   project: { id: string; name: string }; can_manage: boolean; google_ready: boolean; service_account_email: string | null; sheet_url: string;
@@ -20,9 +21,25 @@ function Variables({ list }: { list: Variable[] }) {
     <div className="scroll"><table>
       <thead><tr><th>Variable</th><th>Importance</th><th>Type</th><th>Unit</th><th>Rules</th><th>Also matches columns named</th></tr></thead>
       <tbody>{list.map((v) => (
-        <tr key={v.name}><th scope="row">{v.name}{v.description && <div className="small">{v.description}</div>}</th><td>{v.priority ? <span className={"pill " + (v.priority === 1 ? "dark" : v.priority === 2 ? "" : "grey")}>{v.priority === 1 ? "Highest" : v.priority === 2 ? "High" : v.priority === 3 ? "Normal" : "Low"}</span> : null}</td><td>{v.type}</td><td>{v.unit}</td><td>{rules(v)}</td><td>{[v.label, ...v.aliases].filter(Boolean).join(", ")}</td></tr>
+        <tr key={v.name}><th scope="row">{v.name}{v.role === "activity" && <> <span className="pill grey">Activity</span></>}{v.group && <> <span className="pill">{v.group}</span></>}{v.description && <div className="small">{v.description}</div>}</th><td>{v.priority ? <span className={"pill " + (v.priority === 1 ? "dark" : v.priority === 2 ? "" : "grey")}>{v.priority === 1 ? "Highest" : v.priority === 2 ? "High" : v.priority === 3 ? "Normal" : "Low"}</span> : null}</td><td>{v.type}</td><td>{v.unit}</td><td>{rules(v)}</td><td>{[v.label, ...v.aliases].filter(Boolean).join(", ")}</td></tr>
       ))}</tbody>
     </table></div>
+  );
+}
+
+const ROLE: Record<string, string> = { master: "Main list", activity: "Activity", records: "Separate list", reference: "Skipped", definitions: "Variable list", split: "Split" };
+
+function TabReport({ list }: { list: TabNote[] }) {
+  if (!list.length) return null;
+  return (
+    <details>
+      <summary>How each tab was read</summary>
+      <div className="stack" style={{ gap: 6, marginTop: 8 }}>
+        {list.map((t, i) => (
+          <div key={i}><span className={"pill " + (t.role === "reference" ? "grey" : t.role === "master" ? "dark" : "")}>{ROLE[t.role] ?? t.role}</span> {t.tab && <strong>{t.tab}</strong>} <span className="small">{t.note}</span></div>
+        ))}
+      </div>
+    </details>
   );
 }
 
@@ -99,6 +116,7 @@ export default function Model() {
                   {dr.changes.changed.map((c) => <div key={c.name}><span className="pill warn">Changed</span> <strong>{c.name}</strong>: {c.fields.map((f) => `${f.field} ${show(f.from)} → ${show(f.to)}`).join("; ")}</div>)}
                 </div>
               )}
+              <TabReport list={dr.report ?? []} />
               {!d.current && <Variables list={dr.variables ?? []} />}
               <div className="row">
                 <input type="text" style={{ flex: "1 1 240px" }} aria-label="Note" placeholder="Note about this version (optional)" value={note} onChange={(e) => setNote(e.target.value)} />
@@ -113,6 +131,7 @@ export default function Model() {
       <div className="card">
         <div className="pad"><h2>{d.current ? `Published model, version ${d.current.version_no}` : "No model published yet"}</h2>
           <div className="small">{d.current ? `${d.current.variable_count} variables · published ${when(d.current.created_at)} by ${d.current.by}` : d.can_manage ? "Upload any spreadsheet that describes the client above; DataHub reads every tab and works out the variables." : "A project manager publishes the model."}</div></div>
+        {d.current && <TabReport list={d.current.report ?? []} />}
         {d.current && <Variables list={d.current.variables ?? []} />}
       </div>
 

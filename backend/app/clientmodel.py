@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 from .config import get_settings
 from .models import ColumnAlias, File, FileMapping, ModelVersion, now
 from .rows import _ID_NAME as _ID
-from .rows import _build, display, norm, parse_sheets
+from .rows import Table, _build, display, norm, parse_sheets
 from .storage import get_storage
 
 TAB = "Variables"
@@ -115,8 +115,14 @@ def fetch_google(sheet_id: str) -> list[tuple[str, list[list]]]:
     for t, v in zip(titles, r.json().get("valueRanges", [])):
         sheet = _build(t, enumerate(v.get("values", []), start=1))  # finds the header row like an uploaded file does
         if sheet is not None:
-            tabs.append((t, [sheet.headers] + [cells for _, cells in sheet.rows]))
+            tabs.append((t, _table(sheet)))
     return tabs
+
+
+def _table(sheet) -> Table:
+    t = Table([sheet.headers] + [cells for _, cells in sheet.rows])
+    t.groups = sheet.groups
+    return t
 
 
 def tabs_from_file(filename: str, data: bytes) -> list[tuple[str, list[list]]]:
@@ -127,7 +133,7 @@ def tabs_from_file(filename: str, data: bytes) -> list[tuple[str, list[list]]]:
         raise HTTPException(400, "This file could not be read as a spreadsheet")
     if not sheets:
         raise HTTPException(400, "The file has no rows")
-    return [(x.name, [x.headers] + [cells for _, cells in x.rows]) for x in sheets[:MAX_TABS]]
+    return [(x.name, _table(x)) for x in sheets[:MAX_TABS]]
 
 
 def table_from_file(filename: str, data: bytes) -> list[list]:
@@ -237,27 +243,154 @@ def rank(variables: list[dict], stats: dict[str, tuple[float, int, int]]) -> lis
     for i, v in enumerate(variables):
         fill, tabs, pos = stats.get(norm(v["name"]), (0.0, 1, i))
         v["priority"] = _tier(v["name"], v["key"], v["type"])
-        scored.append((v["priority"], _sub(v["name"]) if v["priority"] == 1 else 0, -(fill * 10 + min(tabs, 5)), pos, i, v))
-    return [x[-1] for x in sorted(scored, key=lambda t: t[:5])]
+        scored.append((v.get("role") == "activity", v["priority"], _sub(v["name"]) if v["priority"] == 1 else 0,
+                       -(fill * 10 + min(tabs, 5)), pos, i, v))
+    return [x[-1] for x in sorted(scored, key=lambda t: t[:6])]
 
 
-def infer_model(tabs: list[tuple[str, list[list]]]) -> tuple[list[dict], dict]:
+_ENTITY = re.compile(r"\b(linkedin|company|companies|institution|institute|organi[sz]ation|account|firm|business|campus|"
+                     r"college|school|university|client|customer|prospect|employer)\b")
+_LI = re.compile(r"linkedin\.com/([^?#\s]+)", re.I)
+
+
+def _rows_of(table: list[list]) -> list[list[str]]:
+    return [r for r in ([display(c) for c in r] for r in table) if any(r)]
+
+
+def _keys(rows: list[list[str]]) -> dict[str, set[str]]:
+    """Who each row is about: the LinkedIn page and the company or institution name, as comparable text."""
+    out: dict[str, set[str]] = {"li": set(), "name": set()}
+    names = [i for i, h in enumerate(rows[0]) if _ENTITY.search(norm(h)) and "linkedin" not in norm(h)]
+    for r in rows[1:]:
+        for c in r:
+            m = _LI.search(c)
+            if m:
+                out["li"].add(m.group(1).rstrip("/").lower())
+        for i in names:
+            v = norm(r[i]) if i < len(r) else ""
+            if len(v) >= 3 and not v.isdigit():
+                out["name"].add(v)
+    return out
+
+
+def _overlap(a: dict[str, set[str]], b: dict[str, set[str]]) -> float:
+    """How much of tab a is about the same companies as tab b (0 to 1)."""
+    best = 0.0
+    for kind in ("li", "name"):
+        if len(a[kind]) >= 2 and b[kind]:
+            best = max(best, len(a[kind] & b[kind]) / len(a[kind]))
+    return best
+
+
+def classify_tabs(tabs: list[tuple[str, list[list]]]) -> tuple[dict[str, str], list[dict]]:
+    """Decides what each tab is from what is in it, not from its name or position:
+    master (the main list: the most companies and the most filled columns), activity (rows about the same companies
+    as the master: outreach, meetings, follow-ups), records (another list of its own) or reference (notes, an index,
+    logic text: not a table of records). Anything doubtful is read as records, because reading too much costs little
+    and skipping a real tab loses columns."""
+    names = {norm(n) for n, _ in tabs}
+    info: dict[str, dict] = {}
+    for name, table in tabs:
+        rows = _rows_of(table)
+        if len(rows) < 2:
+            continue
+        cells = [c.strip() for r in rows[1:] for c in r if c.strip()]
+        width = len(rows[0])
+        fill = [sum(1 for r in rows[1:] if i < len(r) and r[i].strip()) / (len(rows) - 1) for i in range(width)]
+        keys = _keys(rows)
+        entities = len(keys["li"]) or len(keys["name"]) or (len(rows) - 1)
+        why = ""
+        if len(rows) - 1 < 3:
+            why = "fewer than 3 rows"
+        elif sum(1 for h in rows[0] if h.strip()) <= 1:
+            why = "only one column"
+        elif len(cells) >= 5 and sum(len(c) > 120 for c in cells) / len(cells) >= 0.4:
+            why = "mostly long text, not a table of records"
+        elif len(cells) >= 5 and sum(norm(c) in names for c in cells) / len(cells) >= 0.3:
+            why = "lists the names of the other tabs (an index)"
+        info[name] = {"rows": len(rows) - 1, "cols": sum(1 for f in fill if f >= 0.3), "keys": keys, "why": why,
+                      "entities": entities}
+    if not any(not i["why"] for i in info.values()):  # nothing looks like records: read everything
+        for i in info.values():
+            i["why"] = ""
+    live = {n: i for n, i in info.items() if not i["why"]}
+    roles: dict[str, str] = {}
+    report: list[dict] = []
+    master = max(live, key=lambda n: live[n]["entities"] * max(live[n]["cols"], 1) * (1.15 if "model" in norm(n) else 1.0),
+                 default=None)
+    for name, _ in tabs:
+        i = info.get(name)
+        if i is None:
+            roles[name] = "reference"
+            report.append({"tab": name, "role": "reference", "rows": 0, "columns": 0, "note": "no header row with data under it"})
+            continue
+        if i["why"]:
+            roles[name] = "reference"
+            report.append({"tab": name, "role": "reference", "rows": i["rows"], "columns": i["cols"], "note": "skipped: " + i["why"]})
+        elif name == master:
+            roles[name] = "master"
+            report.append({"tab": name, "role": "master", "rows": i["rows"], "columns": i["cols"],
+                           "note": f"main list: {i['entities']} {'company' if i['entities'] == 1 else 'companies'} and {i['cols']} filled columns"})
+        else:
+            share = _overlap(i["keys"], info[master]["keys"]) if master else 0.0
+            if share >= 0.5:
+                roles[name] = "activity"
+                report.append({"tab": name, "role": "activity", "rows": i["rows"], "columns": i["cols"],
+                               "note": f"activity on the same companies as “{master}” ({round(share * 100)}% of its companies are there)"})
+            else:
+                roles[name] = "records"
+                report.append({"tab": name, "role": "records", "rows": i["rows"], "columns": i["cols"],
+                               "note": "a separate list of its own"})
+    return roles, report
+
+
+def _family(kind: str) -> str:
+    return {"integer": "number", "number": "number", "choice": "text", "text": "text"}.get(kind, kind)
+
+
+def infer_model(tabs: list[tuple[str, list[list]]], roles: dict[str, str] | None = None) -> tuple[list[dict], dict, list]:
     """Works out the variables from the columns of every tab: each column name becomes a variable, its type
-    and allowed values are judged from the values under it. The same column in several tabs is one variable."""
+    and allowed values are judged from the values under it. The same column in several tabs is one variable, unless
+    the values are a different kind of thing (a number in one, words in another): then it is two. A column found only
+    in tabs of activity (outreach, meetings) is marked as activity."""
+    roles = roles or {}
     columns: dict[str, dict] = {}
+    splits: list[tuple[str, str]] = []
     pos = 0
     for tab, table in tabs:
         rows = [[display(c) for c in r] for r in table]
         rows = [r for r in rows if any(r)]
         if len(rows) < 2:
             continue
+        groups = getattr(table, "groups", None) or []
         for i, head in enumerate(rows[0]):
             head = head.strip()
             if not head or _GENERIC.match(norm(head)):
                 continue
-            c = columns.setdefault(norm(head), {"name": head, "values": [], "rows": 0, "tabs": set(), "pos": pos})
+            mine = [r[i].strip() for r in rows[1:] if i < len(r) and r[i].strip()]
+            key = norm(head)
+            alias = ""
+            if key not in columns and roles.get(tab) == "activity" and _ENTITY.search(key) and "linkedin" not in key:
+                names = {norm(v) for v in mine}  # the company column of an activity tab, named differently: same variable
+                same = next((k for k, o in columns.items() if _ENTITY.search(k) and "linkedin" not in k and len(names) >= 2
+                             and len(names & {norm(v) for v in o["values"]}) >= 0.5 * len(names)), None)
+                if same:
+                    alias, key = head, same
+            old = columns.get(key)
+            if old is not None and len(mine) >= 3 and len(old["values"]) >= 3 \
+                    and _family(_kind(mine)) != _family(_kind(old["values"])):
+                splits.append((head, f"{head} ({tab})"))
+                key, head = f"{key}@{norm(tab)}", f"{head} ({tab})"
+                old = columns.get(key)
+            c = columns.setdefault(key, {"name": head, "values": [], "rows": 0, "tabs": set(), "pos": pos, "roles": set(),
+                                         "group": ""})
             pos += 1
             c["tabs"].add(tab)
+            if alias:
+                c.setdefault("aliases", []).append(alias)
+            c["roles"].add(roles.get(tab, "master"))
+            if not c["group"]:
+                c["group"] = (groups[i] if i < len(groups) else "") or ""
             for r in rows[1:]:
                 c["rows"] += 1
                 if i < len(r) and r[i].strip():
@@ -273,34 +406,48 @@ def infer_model(tabs: list[tuple[str, list[list]]]) -> tuple[list[dict], dict]:
         unique = len({norm(v) for v in vals}) == len(vals) == c["rows"] and len(vals) >= 3
         key = unique and not key_taken and bool(_ID.search(norm(c["name"])))
         key_taken = key_taken or key
+        activity = c["roles"] == {"activity"}
         out.append({"name": c["name"], "label": "", "type": kind, "unit": "", "required": False, "allowed": allowed,
-                    "min": None, "max": None, "key": key, "aliases": [],
+                    "min": None, "max": None, "key": key, "aliases": c.get("aliases", []),
+                    "group": c["group"], "role": "activity" if activity else "model",
                     "description": "Found in: " + ", ".join(sorted(c["tabs"]))[:200]})
-        stats[k] = (len(vals) / max(c["rows"], 1), len(c["tabs"]), c["pos"])
-    return out, stats
+        stats[norm(c["name"])] = (len(vals) / max(c["rows"], 1), len(c["tabs"]), c["pos"])
+    return out, stats, splits
 
 
-def build_model(tabs: list[tuple[str, list[list]]]) -> tuple[list[dict], list[str], str]:
+def build_model(tabs: list[tuple[str, list[list]]]) -> tuple[list[dict], list[str], str, list[dict]]:
     """Reads every tab. Tabs that list variables (name, type, allowed values, …) give the definitions; every other tab
-    adds the columns it has that are not defined yet, with their types judged from the data. The result is ordered
-    by importance. Returns variables, problems, and how it was read."""
+    is classified from its content (see classify_tabs) and the ones that hold records add the columns they have that
+    are not defined yet, with their types judged from the data. The result is ordered by importance, with the columns
+    of activity tabs after the rest. Returns variables, problems, how it was read, and a note for each tab."""
     defined = [(n, t) for n, t in ((n, definition_table(t)) for n, t in tabs) if t is not None]
     used = {n for n, _ in defined}
-    variables, errors, parts = [], [], []
+    variables, errors, parts, report = [], [], [], []
     for name, table in sorted(defined, key=lambda x: norm(x[0]) != norm(TAB)):
         vs, errs = parse_model(table)
         have = {norm(x) for v in variables for x in [v["name"], v["label"], *v["aliases"]] if x}
         variables += [v for v in vs if norm(v["name"]) not in have]
         errors += [f"{name}: {e}" for e in errs] if len(defined) > 1 else errs
         parts.append(f"definitions from “{name}”")
+        report.append({"tab": name, "role": "definitions", "rows": len(table) - 1, "columns": len(table[0]),
+                       "note": "lists the variables"})
     data_tabs = [(n, t) for n, t in tabs if n not in used]
-    found, stats = infer_model(data_tabs)
+    roles, notes = classify_tabs(data_tabs)
+    report += notes
+    read = [(n, t) for n, t in data_tabs if roles.get(n) != "reference"]
+    read.sort(key=lambda x: roles.get(x[0]) == "activity")  # the main list first, activity last
+    found, stats, splits = infer_model(read, roles)
+    for old, new in splits:
+        report.append({"tab": "", "role": "split", "rows": 0, "columns": 1,
+                       "note": f"“{old}” holds different kinds of values in different tabs, so it is two variables: “{old}” and “{new}”"})
     if found:
         have = {norm(x) for v in variables for x in [v["name"], v["label"], *v["aliases"]] if x}
         added = [v for v in found if norm(v["name"]) not in have]
         variables += added
-        parts.append(f"{len(added)} columns found in {len(data_tabs)} other {'tab' if len(data_tabs) == 1 else 'tabs'}"
-                     if defined else f"columns of {len(data_tabs)} {'tab' if len(data_tabs) == 1 else 'tabs'}")
+        skipped = len(data_tabs) - len(read)
+        extra = f", {skipped} skipped as reference" if skipped else ""
+        label = f"{len(read)} {'tab' if len(read) == 1 else 'tabs'}"
+        parts.append(f"{len(added)} columns found in {label}{extra}" if defined else f"columns of {label}{extra}")
     if not variables and not errors:
         errors = ["No variables could be found: none of the tabs has a header row with data underneath it."]
     # defined variables use the data's completeness too, when the same column appears in a data tab
@@ -308,7 +455,7 @@ def build_model(tabs: list[tuple[str, list[list]]]) -> tuple[list[dict], list[st
         for x in [v["name"], v["label"], *v["aliases"]]:
             if x and norm(x) in stats:
                 stats.setdefault(norm(v["name"]), stats[norm(x)])
-    return rank(variables, stats), errors, "worked out from " + " and ".join(parts) if parts else "empty"
+    return rank(variables, stats), errors, "worked out from " + " and ".join(parts) if parts else "empty", report
 
 
 def parse_model(table: list[list]) -> tuple[list[dict], list[str]]:

@@ -23,6 +23,7 @@ def _version_out(v: ModelVersion, with_variables=True) -> dict:
            "by": v.author.name if v.author else "", "variable_count": len(v.variables)}
     if with_variables:
         out["variables"] = v.variables
+        out["report"] = v.report or []
     return out
 
 
@@ -76,10 +77,10 @@ def connect_sheet(project_id: uuid.UUID, body: SheetLink, user: User = Depends(c
 
 
 def _save_draft(db: Session, user: User, project: Project, tabs: list, source: str) -> dict:
-    variables, errors, how = cm.build_model(tabs)
+    variables, errors, how, report = cm.build_model(tabs)
     source = f"{source} ({how})"[:300]
     db.execute(delete(ModelVersion).where(ModelVersion.project_id == project.id, ModelVersion.status == "draft"))
-    db.add(ModelVersion(project_id=project.id, status="draft", variables=variables, errors=errors, source=source,
+    db.add(ModelVersion(project_id=project.id, status="draft", variables=variables, errors=errors, report=report, source=source,
                         created_by=user.id))
     audit.log(db, user, "Model checked", project_id=project.id,
               detail=f"{source}: {len(variables)} variables, {len(errors)} problems")

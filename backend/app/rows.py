@@ -36,9 +36,15 @@ def _md5(text: str) -> str:
     return hashlib.md5(text.encode("utf-8", "replace")).hexdigest()
 
 
+class Table(list):
+    """A tab as a list of rows (header first), remembering the group label above each column, if there was one."""
+    groups: list[str] = []
+
+
 class Sheet:
-    def __init__(self, name: str, headers: list[str], rows: list[tuple[int, list[str]]]):
+    def __init__(self, name: str, headers: list[str], rows: list[tuple[int, list[str]]], groups: list[str] | None = None):
         self.name, self.headers, self.rows = name, headers, rows
+        self.groups = (groups or []) + [""] * (len(headers) - len(groups or []))
         self.norm_headers = [norm(h) for h in headers]
         self.header_hash = _md5("|".join(sorted(self.norm_headers)))
 
@@ -97,6 +103,27 @@ def _find_header(rows: list[tuple[int, list[str]]], before: int | None = None) -
     return None
 
 
+_NUMBERISH = re.compile(r"[-+₹$€£]?[\d.,%\s]+")
+
+
+def _band(cells: list[str], header: list[str]) -> list[str] | None:
+    """A row just above the header that names groups of columns ('Primary data', 'Secondary data'): a few short labels
+    spread over the width. Each label applies to the columns up to the next one. None when the row is not like that."""
+    filled = [c for c in cells if c]
+    if len(filled) < 2 or len({norm(c) for c in filled}) < 2:
+        return None
+    if len(filled) > 0.6 * max(1, sum(1 for h in header if h)):
+        return None
+    if any(len(c) > 60 or _URL.search(c) or _EG.match(c) or _NUMBERISH.fullmatch(c) for c in filled):
+        return None
+    out, cur = [], ""
+    for i in range(len(header)):
+        c = cells[i] if i < len(cells) else ""
+        cur = c or cur
+        out.append(cur)
+    return out
+
+
 def _lead(text: str) -> str:
     """'Institution / Campus Name, Bengaluru City University (BCU), …' -> 'Institution / Campus Name'."""
     return re.split(r"[,;\n]", text, maxsplit=1)[0].strip()[:60]
@@ -133,6 +160,7 @@ def _build(name: str, raw_rows) -> Sheet | None:
         width = max(width, len(cells))
         if len(rows) >= MAX_ROWS + 31:
             break
+    groups: list[str] = []
     tpl = _template_row(rows)
     eg = _example_row(rows)
     at = None if tpl is not None else _find_header(rows, eg)  # a header comes before the examples that explain it
@@ -144,6 +172,7 @@ def _build(name: str, raw_rows) -> Sheet | None:
         headers, rows = [""] * width, (rows[eg:] if eg is not None else rows)
     else:
         headers = rows[at][1] + [""] * (width - len(rows[at][1]))
+        groups = (_band(rows[at - 1][1], headers) if at >= 1 else None) or []
         rows = rows[at + 1:]
     drop = set()
     for i, h in enumerate(headers):  # an empty column name is taken from an "e.g. …" example under it
@@ -173,7 +202,7 @@ def _build(name: str, raw_rows) -> Sheet | None:
         out.append((row_no, cells))
     if not out:
         return None
-    return Sheet(name, headers, [(n, c + [""] * (width - len(c))) for n, c in out])
+    return Sheet(name, headers, [(n, c + [""] * (width - len(c))) for n, c in out], groups)
 
 
 def parse_sheets(filename: str, data: bytes) -> list[Sheet]:

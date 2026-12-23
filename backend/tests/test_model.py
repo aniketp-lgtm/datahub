@@ -277,3 +277,76 @@ def test_a_row_of_field_name_and_examples_names_the_columns():
             '"Campus Type, University, Medical College"\nCore A,BCU,University\nCore B,XY,Medical College\n').encode()
     s = parse_sheets("o.csv", data)[0]
     assert s.headers == ["Core intent", "Institution / Campus Name", "Campus Type"] and [r[1][1] for r in s.rows] == ["BCU", "XY"]
+
+
+def _workbook(tabs):
+    from openpyxl import Workbook
+    wb = Workbook()
+    wb.remove(wb.active)
+    for title, rows in tabs:
+        ws = wb.create_sheet(title)
+        for r in rows:
+            ws.append(r)
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+def _real_like():
+    firms = [f"Firm {i}" for i in range(1, 11)]
+    return [
+        ("Index", [["Tab", "What it is"]] + [[t, "see this tab"] for t in ["Index", "Model Build", "Outreach", "Meetings"]]),
+        ("Model Build Logic", [["Logic"], ["x" * 200], ["y" * 200], ["z" * 200], ["w" * 200], ["v" * 200]]),
+        ("Model Build", [[None, None, "Primary", None, None, "Secondary", None],
+                         ["Company Name", "Linkedin Url", "Industry", "City", "Revenue", "Expansion Signals", "Intent score"]]
+         + [[f, f"https://linkedin.com/company/{f.replace(' ', '-').lower()}", ["IT", "Food"][i % 2], "Pune", i * 10, f"signal {i}", i]
+            for i, f in enumerate(firms)]),
+        ("Outreach", [["Company Name", "Contacted on", "Owner", "Status"]]
+         + [[f, f"2026-01-{i + 1:02d}", "Asha", ["sent", "replied"][i % 2]] for i, f in enumerate(firms[:8])]),
+        ("Meetings", [["Account", "Meeting date", "Outcome"]] + [[f, f"2026-02-{i + 1:02d}", "good"] for i, f in enumerate(firms[:5])]),
+    ]
+
+
+def test_tabs_are_told_apart_by_their_content(w):
+    r = w.pm.post(f"/api/projects/{w.p1}/model/upload", files={"file": ("m.xlsx", _workbook(_real_like()))})
+    assert r.status_code == 200 and r.json()["errors"] == 0
+    d = model(w.pm, w)["draft"]
+    roles = {x["tab"]: x["role"] for x in d["report"]}
+    assert roles == {"Index": "reference", "Model Build Logic": "reference", "Model Build": "master",
+                     "Outreach": "activity", "Meetings": "activity"}
+    got = {v["name"]: v for v in d["variables"]}
+    assert {"Company Name", "Industry", "Intent score", "Contacted on", "Owner", "Status", "Meeting date"} <= set(got)
+    assert "Logic" not in got and "What it is" not in got                      # reference tabs add nothing
+    assert got["Owner"]["role"] == "activity" and got["Industry"]["role"] == "model"
+    names = [v["name"] for v in d["variables"]]
+    assert max(names.index(n) for n in ("Company Name", "Industry", "Revenue")) < min(names.index(n) for n in ("Contacted on", "Owner", "Status"))
+    assert "Account" not in got and "Account" in got["Company Name"]["aliases"]   # same companies, named differently
+
+
+def test_a_band_above_the_header_becomes_the_group():
+    from app import rows as rowlib
+    data = _workbook(_real_like())
+    s = {x.name: x for x in rowlib.parse_sheets("m.xlsx", data)}["Model Build"]
+    assert s.headers[0] == "Company Name"
+    assert s.groups[2:5] == ["Primary"] * 3 and s.groups[5:] == ["Secondary"] * 2 and s.groups[0] == ""
+    d = {v["name"]: v for v in cm.build_model(cm.tabs_from_file("m.xlsx", data))[0]}
+    assert d["Industry"]["group"] == "Primary" and d["Intent score"]["group"] == "Secondary"
+
+
+def test_the_same_name_with_different_kinds_of_values_is_two_variables():
+    a = [["Company", "Revenue"]] + [[f"Co{i}", i * 100] for i in range(6)]
+    b = [["Company", "Revenue"]] + [[f"Co{i}", "high" if i % 2 else "low"] for i in range(6)]
+    variables, _, _, report = cm.build_model(cm.tabs_from_file("m.xlsx", _workbook([("One", a), ("Two", b)])))
+    got = {v["name"]: v["type"] for v in variables}
+    assert got["Revenue"] == "integer" and got["Revenue (Two)"] == "choice"
+    assert any(x["role"] == "split" for x in report)
+    same = [["Company", "Revenue"]] + [[f"Co{i}", i * 7] for i in range(6)]
+    names = [v["name"] for v in cm.build_model(cm.tabs_from_file("m.xlsx", _workbook([("One", a), ("Two", same)])))[0]]
+    assert names.count("Revenue") == 1 and not any("(" in n for n in names)
+
+
+def test_a_workbook_with_only_small_or_unusual_tabs_is_still_read():
+    tiny = [["Name", "City"], ["Ada", "Porto"], ["Ben", "Faro"]]       # fewer than 3 rows
+    variables, errors, _, report = cm.build_model(cm.tabs_from_file("m.xlsx", _workbook([("Only", tiny)])))
+    assert {v["name"] for v in variables} == {"Name", "City"} and not errors
+    assert report[0]["role"] in ("master", "records")
