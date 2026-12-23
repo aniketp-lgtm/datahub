@@ -6,7 +6,7 @@ import { Status, useApp, useLoad } from "../ctx";
 type Col = { i: number; name: string; group: string; kind: "text" | "choice" | "number" | "date"; filled: number; sensitive: boolean; activity?: boolean; values?: string[]; min?: number | string; max?: number | string };
 type Info = {
   project: { id: string; name: string }; can_reveal: boolean; sources: { id: string; name: string; note: string }[];
-  file: { id: string; name: string } | null; tab: string; others: string[]; activity: { tab: string; rows: number; linked: number; note: string }[]; columns: Col[]; total: number;
+  file: { id: string; name: string } | null; tab: string; others: string[]; activity: { tab: string; rows: number; linked: number; note: string }[]; columns: Col[]; total: number; problems: string[];
 };
 type Filter = { col: number; op: "in" | "range" | "contains" | "dates"; values: string[]; min: number | null; max: number | null; text: string; after: string; before: string };
 type Row = { row: number; cells: string[] };
@@ -79,7 +79,7 @@ export default function Records() {
   }, [body, projectId]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (shown) dlg.current?.showModal(); }, [shown]);
 
-  if (!d) return info.error ? <div className="card empty">This project was not found, or you do not have access to it. <Link to="/">Back to projects</Link></div> : <Status error="" loading />;
+  if (!d) return info.error ? <div className="card empty">{/not found/i.test(info.error) ? "This project was not found, or you do not have access to it." : info.error} <Link to="/">Back to projects</Link></div> : <Status error="" loading />;
   const cols = d.columns;
   const filtered = new Set(filters.filter(active).map((f) => f.col));
   const visible = hidden ? cols.filter((c) => !hidden.has(c.i) || filtered.has(c.i)).slice(0, 200)
@@ -117,8 +117,9 @@ export default function Records() {
       )}
 
       {info.error && <div className="error">{info.error}</div>}
+      {d.problems.length > 0 && <div className="error">{d.problems.map((p, i) => <div key={i}>{p}</div>)}</div>}
 
-      {!d.file && !info.error && <div className="card empty">Upload a spreadsheet to the project, or link a Google Sheet, and its main list appears here. <Link to={`/projects/${d.project.id}`}>Go to the files</Link></div>}
+      {!d.file && !info.error && d.problems.length === 0 && <div className="card empty">Upload a spreadsheet to the project, or link a Google Sheet, and its main list appears here. <Link to={`/projects/${d.project.id}`}>Go to the files</Link></div>}
 
       {d.file && (
         <>

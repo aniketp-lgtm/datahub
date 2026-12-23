@@ -155,3 +155,22 @@ def test_every_spreadsheet_is_listed_with_the_reason_it_cannot_be_searched(w):
     assert names["main.xlsx"] == "" and "main.xlsx" in names
     if bad.status_code == 201:
         assert "broken.xlsx" in names
+
+
+def test_a_file_gone_from_temporary_storage_gives_a_message_not_an_error(w):
+    from app.storage import get_storage
+    fid = _upload(w, w.pm)
+    other = w.upload(w.pm, name="second.csv", content=b"Company,City\nA,Pune\nB,Delhi\nC,Goa\n").json()["id"]
+    from app.db import SessionLocal
+    from app.models import File
+    with SessionLocal() as db:
+        key = db.get(File, __import__("uuid").UUID(fid)).storage_key
+    get_storage().delete(key)                                   # what a redeploy does on the free test setup
+    from app import records
+    records._cache.clear()
+    r = w.pm.get(f"/api/projects/{w.p1}/records")
+    assert r.status_code == 200
+    d = r.json()
+    assert d["file"]["name"] == "second.csv" and "no longer in storage" in " ".join(d["problems"])   # falls back to a file that is there
+    only = w.pm.get(f"/api/projects/{w.p1}/records?file_id={fid}").json()
+    assert only["file"] is None and "upload it again" in only["problems"][0]

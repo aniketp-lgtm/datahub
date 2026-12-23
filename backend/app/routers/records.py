@@ -61,29 +61,44 @@ def _sources(db: Session, project_id) -> list[File]:
     return sorted(files, key=lambda f: (f.id not in linked, -f.size_bytes))  # the linked Google Sheet first, then the largest
 
 
-def _entry(db: Session, project_id, file_id):
-    files = _sources(db, project_id)
-    f = next((x for x in files if x.id == file_id), None) if file_id else (files[0] if files else None)
-    if f is None:
-        return files, None, None
+def _read(f: File) -> dict:
+    """The parsed main list of one file, or a sentence saying why it cannot be read."""
     def read():
         with get_storage().open(f.storage_key) as src:
             return src.read()
     try:
-        return files, f, lib.load(f, read)
-    except Exception:
-        raise HTTPException(422, "This spreadsheet could not be read. Open it from the file list to see what is wrong.")
+        return lib.load(f, read)
+    except FileNotFoundError:
+        raise ValueError(f"“{f.name}” is no longer in storage. The test setup clears uploaded files whenever it restarts; "
+                         "upload it again (a linked Google Sheet comes back with Refresh now).")
+    except Exception as exc:
+        if type(exc).__name__ in ("NoSuchKey", "ClientError"):
+            raise ValueError(f"“{f.name}” is no longer in storage. Upload it again.")
+        raise ValueError(f"“{f.name}” could not be read as a spreadsheet. Open it from the file list to see what is wrong.")
+
+
+def _entry(db: Session, project_id, file_id):
+    """The chosen spreadsheet, or else the first one that can be read. Also the reasons the others could not be."""
+    files = _sources(db, project_id)
+    candidates = [x for x in files if x.id == file_id] if file_id else files
+    problems = []
+    for f in candidates:
+        try:
+            return files, f, _read(f), problems
+        except ValueError as exc:
+            problems.append(str(exc))
+    return files, None, None, problems
 
 
 @router.get("/projects/{project_id}/records")
 def describe(project_id: uuid.UUID, file_id: uuid.UUID | None = None, user: User = Depends(current_user),
              db: Session = Depends(get_db)):
     project = perm.get_project(db, user, project_id)
-    files, f, entry = _entry(db, project.id, file_id)
+    files, f, entry, problems = _entry(db, project.id, file_id)
     reveal = perm.can_upload(db, user, project)
     out = {"project": {"id": project.id, "name": project.name}, "can_reveal": reveal,
            "sources": _all_sheets(db, project.id), "file": None, "tab": "", "others": [], "activity": [],
-           "columns": [], "total": 0}
+           "columns": [], "total": 0, "problems": problems}
     if f is not None and entry["sheet"] is not None:
         out.update(file={"id": f.id, "name": f.name}, tab=entry["tab"], others=entry["others"], activity=entry["activity"], total=len(entry["sheet"].rows),
                    columns=entry["columns"])
@@ -93,7 +108,7 @@ def describe(project_id: uuid.UUID, file_id: uuid.UUID | None = None, user: User
 @router.post("/projects/{project_id}/records/search")
 def run_search(project_id: uuid.UUID, body: SearchIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
     project = perm.get_project(db, user, project_id)
-    _, f, entry = _entry(db, project.id, body.file_id)
+    _, f, entry, _ = _entry(db, project.id, body.file_id)
     if f is None or entry["sheet"] is None:
         return {"total": 0, "rows": []}
     return lib.search(entry, body.q, [x.model_dump() for x in body.filters], body.sort.model_dump() if body.sort else None,
