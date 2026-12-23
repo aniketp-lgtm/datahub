@@ -8,6 +8,7 @@ os.environ["STORAGE_BACKEND"] = "local"
 os.environ["TEST_MODE"] = "true"
 os.environ["BOOTSTRAP_ADMIN_EMAIL"] = ""
 os.environ["SMTP_HOST"] = ""
+os.environ["MASTER_AUTO"] = "false"
 
 import pytest  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402

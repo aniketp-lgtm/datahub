@@ -315,6 +315,22 @@ class ModelVersion(Base):
     )
 
 
+class MasterSheet(Base):
+    """The master of a project: all its spreadsheets and tabs merged into one view-only table. Rebuilt by DataHub only."""
+    __tablename__ = "master_sheets"
+    project_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("projects.id", ondelete="CASCADE"), primary_key=True)
+    built_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    signature: Mapped[str] = mapped_column(String(64), default="")
+    status: Mapped[str] = mapped_column(String(20), default="ready")
+    note: Mapped[str] = mapped_column(String(300), default="")
+    grain: Mapped[str] = mapped_column(String(20), default="person")
+    columns = mapped_column(JSONB, default=list, nullable=False)
+    rows = mapped_column(JSONB, default=list, nullable=False)
+    messages = mapped_column(JSONB, default=dict, nullable=False)
+    trace = mapped_column(JSONB, default=dict, nullable=False)
+    report = mapped_column(JSONB, default=dict, nullable=False)
+
+
 class ColumnAlias(Base):
     """A column name a person has matched to a variable (or marked as not part of the model).
     Remembered for this project only."""

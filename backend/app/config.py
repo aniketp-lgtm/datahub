@@ -18,6 +18,7 @@ class Settings(BaseSettings):
     max_upload_mb: int = 500
     extract_max_mb: int = 60  # larger files are searchable by name and tags only
     trash_days: int = 30
+    master_auto: bool = True  # rebuild a project's master sheet when its spreadsheets change
     public_url: str = ""
     render_external_url: str = ""  # set automatically by Render
 

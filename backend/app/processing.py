@@ -6,7 +6,7 @@ safe to run twice, so it can move to a separate worker queue unchanged.
 import logging
 import uuid
 
-from . import audit, clientmodel, contacts, dedupe, notify
+from . import audit, clientmodel, contacts, dedupe, master, notify
 from .config import get_settings
 from .db import SessionLocal
 from .extract import extract_text
@@ -93,3 +93,6 @@ def process_file(file_id: uuid.UUID, resync: bool = False, quiet: bool = False) 
         except Exception:
             db.rollback()
             log.exception("reading contacts failed for %s", f.id)
+        # 7. The project's master sheet is rebuilt a few seconds from now, so it includes this file.
+        if f.file_type == "spreadsheet":
+            master.request(f.project_id)

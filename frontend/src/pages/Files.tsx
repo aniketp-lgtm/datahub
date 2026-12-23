@@ -4,6 +4,7 @@ import { api, ApiError, day, FileRow, Folder, Project, query, size } from "../ap
 import { Status, TypeTag, useApp, useLoad } from "../ctx";
 import Explorer from "../Explorer";
 import { FilterToggle, Icon } from "../ui";
+import MasterSheets from "./MasterSheets";
 
 const TYPES = [["spreadsheet", "Spreadsheets"], ["presentation", "Presentations"], ["pdf", "PDF"], ["word", "Word"], ["audio", "Audio"]];
 const SIZES: Record<string, [number | "", number | ""]> = { "": ["", ""], small: ["", 1048576], medium: [1048576, 52428800], large: [52428800, ""] };
@@ -78,6 +79,7 @@ export default function Files() {
   const [over, setOver] = useState(false);
   const [showFilters, setShowFilters] = useState(false); // phones only: filters are folded away
   const [tags, setTags] = useState("");
+  const [view, setView] = useState<"files" | "master">("files"); // All files only: the files, or the master sheet of a project
   const input = useRef<HTMLInputElement>(null);
   const newFolderRef = useRef<(() => void) | null>(null);
   const [params, setParams] = useSearchParams();
@@ -208,11 +210,22 @@ export default function Files() {
 
   const fold = "fold" + (showFilters ? " open" : "");
 
+  if (!projectId && view === "master") {
+    return (
+      <>
+        <div className="row between"><div><h1>All files</h1></div>
+          <div className="seg"><button onClick={() => setView("files")}>Files</button><button className="on">Master sheets</button></div></div>
+        <MasterSheets />
+      </>
+    );
+  }
+
   return (
     <>
       <div className="row between">
         <div>
           <h1>{projectId ? p?.name ?? "…" : "All files"}</h1>
+          {!projectId && <div className="seg" style={{ margin: "6px 0" }}><button className="on">Files</button><button onClick={() => setView("master")}>Master sheets</button></div>}
           <div className="sub">{projectId ? (p ? `${p.group.name} · your access: ${p.my_role}` : "") : "Every file in the projects you can see."}</div>
         </div>
         {p && <div className="row"><Link className="btn" to={`/projects/${p.id}/search`}>Search the main list</Link><Link className="btn" to={`/projects/${p.id}/model`}>Client model</Link>{p.my_level >= 2 && <Link className="btn" to={`/access?project=${p.id}`}>Manage access</Link>}</div>}

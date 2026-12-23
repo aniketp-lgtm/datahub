@@ -4,9 +4,9 @@ import { api } from "../api";
 import { Status, useApp, useLoad } from "../ctx";
 
 type Col = { i: number; name: string; group: string; kind: "text" | "choice" | "number" | "date"; filled: number; sensitive: boolean; activity?: boolean; values?: string[]; min?: number | string; max?: number | string };
-type Info = {
+export type Info = {
   project: { id: string; name: string }; can_reveal: boolean; sources: { id: string; name: string; note: string }[];
-  file: { id: string; name: string } | null; tab: string; others: string[]; activity: { tab: string; rows: number; linked: number; note: string }[]; columns: Col[]; total: number; problems: string[];
+  file: { id: string; name: string } | null; tab: string; others: string[]; activity: { tab: string; rows: number; linked: number; note: string }[]; columns: Col[]; total: number; problems: string[]; master?: any; can_rebuild?: boolean;
 };
 type Filter = { col: number; op: "in" | "range" | "contains" | "dates"; values: string[]; min: number | null; max: number | null; text: string; after: string; before: string };
 type Row = { row: number; cells: string[]; hits: number[] };
@@ -56,11 +56,21 @@ function FilterEditor({ col, value, onChange, onDone }: { col: Col; value: Filte
 const active = (f: Filter) => (f.op === "in" ? f.values.length > 0 : f.op === "range" ? f.min !== null || f.max !== null : f.op === "dates" ? f.after !== "" || f.before !== "" : f.text.trim() !== "");
 const describe = (f: Filter, c: Col) => (f.op === "in" ? `${c.name}: ${f.values.join(", ")}` : f.op === "range" ? `${c.name}: ${f.min ?? "…"} to ${f.max ?? "…"}` : f.op === "dates" ? `${c.name}: ${f.after || "…"} to ${f.before || "…"}` : `${c.name} contains “${f.text}”`);
 
+type Thread = { messages: { date: string; status: string; message: string; file: string; tab: string; row: number }[]; sources: [string, string, number][] };
+
 export default function Records() {
   const { projectId } = useParams();
+  return <RecordsPanel projectId={projectId!} mode="records" />;
+}
+
+/** The searchable table. `mode` "master" shows the project's master sheet (merged, view-only) instead of one of its spreadsheets. */
+export function RecordsPanel({ projectId, mode, onLoaded }: { projectId: string; mode: "records" | "master"; onLoaded?: (d: Info) => void }) {
   const { toast } = useApp();
+  const master = mode === "master";
+  const base = `/projects/${projectId}/${master ? "master" : "records"}`;
   const [fileId, setFileId] = useState("");
-  const info = useLoad<Info>(() => api(`/projects/${projectId}/records${fileId ? `?file_id=${fileId}` : ""}`), [projectId, fileId]);
+  const info = useLoad<Info>(() => api(`${base}${fileId ? `?file_id=${fileId}` : ""}`), [base, fileId]);
+  const [thread, setThread] = useState<Thread | null>(null);
   const d = info.data;
   const [q, setQ] = useState("");
   const [sent, setSent] = useState("");
@@ -81,17 +91,30 @@ export default function Records() {
     if (!d?.file) return;
     let live = true;
     setBusy(true);
-    api<Result>(`/projects/${projectId}/records/search`, { method: "POST", json: JSON.parse(body) })
+    api<Result>(`${base}/search`, { method: "POST", json: JSON.parse(body) })
       .then((r) => live && setRes(r)).catch((e) => toast(e.message)).finally(() => live && setBusy(false));
     return () => { live = false; };
-  }, [body, projectId]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [body, base]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (shown) dlg.current?.showModal(); }, [shown]);
+  useEffect(() => { if (info.data && onLoaded) onLoaded(info.data); }, [info.data]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    setThread(null);
+    const id = master && shown && d?.columns[0]?.name === "ID" ? shown.cells[0] : "";
+    if (!id) return;
+    let live = true;
+    api<Thread>(`${base}/messages?prospect=${encodeURIComponent(id)}`).then((t) => live && setThread(t)).catch(() => {});
+    return () => { live = false; };
+  }, [shown]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!d) return info.error ? <div className="card empty">{/not found/i.test(info.error) ? "This project was not found, or you do not have access to it." : info.error} <Link to="/">Back to projects</Link></div> : <Status error="" loading />;
   const cols = d.columns;
   const filtered = new Set(filters.filter(active).map((f) => f.col));
+  const pick = (g: string, n: number) => cols.filter((c) => c.group === g && c.filled >= 0.3).slice(0, n);
+  const firstColumns = master
+    ? [...cols.filter((c) => c.name === "ID"), ...pick("Person", 3), ...pick("Firmographics", 3), ...cols.filter((c) => ["Messages", "Latest status", "Latest message date"].includes(c.name))]
+    : cols.filter((c) => !c.activity && c.filled >= 0.3).slice(0, 8);
   const visible = hidden ? cols.filter((c) => !hidden.has(c.i) || filtered.has(c.i)).slice(0, 200)
-    : [...cols.filter((c) => !c.activity && c.filled >= 0.3).slice(0, 8), ...cols.filter((c) => c.activity && filtered.has(c.i))];  // an activity column you filter on is shown, to see why a row matched
+    : [...firstColumns, ...cols.filter((c) => c.activity && filtered.has(c.i))];  // an activity column you filter on is shown, to see why a row matched
   const byIndex = (i: number) => cols.find((c) => c.i === i)!;
   const setFilter = (f: Filter) => setFilters((all) => [...all.filter((x) => x.col !== f.col), f]);
   const addFilter = (i: number) => {
@@ -108,8 +131,8 @@ export default function Records() {
 
   return (
     <div className="stack" style={{ gap: 14 }}>
-      <div className="small"><Link to={`/projects/${d.project.id}`}>{d.project.name}</Link> / Search</div>
-      <div className="row between" style={{ flexWrap: "wrap" }}>
+      {!master && <div className="small"><Link to={`/projects/${d.project.id}`}>{d.project.name}</Link> / Search</div>}
+      {!master && <div className="row between" style={{ flexWrap: "wrap" }}>
         <div>
           <h1 style={{ margin: 0 }}>Search the main list</h1>
           {d.file ? <div className="sub">Searching the tab <strong>{d.tab}</strong> of {d.file.name} · {d.total.toLocaleString()} records{d.others.length > 0 && <> · other tabs ({d.others.join(", ")}) are not searched</>}</div>
@@ -120,7 +143,7 @@ export default function Records() {
             {d.sources.map((s) => <option key={s.id} value={s.id} disabled={!!s.note}>{s.name}{s.note ? ` (${s.note})` : ""}</option>)}
           </select>
         )}
-      </div>
+      </div>}
 
       {d.file && d.activity.length > 0 && (
         <div className="small">Activity tabs used as filters: {d.activity.map((a) => `${a.tab} (${a.linked} of ${a.rows} rows tied to a company${a.note ? `; ${a.note}` : ""})`).join(" · ")}</div>
@@ -220,11 +243,23 @@ export default function Records() {
       <dialog ref={dlg} className="dlg" style={{ width: "min(560px, calc(100vw - 32px))" }} onClose={() => setShown(null)}>
         {shown && (
           <form method="dialog">
-            <div className="row between"><h2 style={{ margin: 0 }}>Row {shown.row}</h2><button className="btn sm" value="close">Close</button></div>
+            <div className="row between"><h2 style={{ margin: 0 }}>{master ? shown.cells[0] : `Row ${shown.row}`}</h2><button className="btn sm" value="close">Close</button></div>
             <div className="scroll" style={{ maxHeight: "60vh" }}>
               <table><tbody>
                 {cols.filter((c) => shown.cells[c.i]).map((c) => <tr key={c.i}><th scope="row" style={{ width: "40%" }}>{c.name}{c.group && <div className="small">{c.group}</div>}</th><td style={{ wordBreak: "break-word" }}><Hl text={shown.cells[c.i]} words={wordsFor(c.i)} /></td></tr>)}
               </tbody></table>
+              {master && thread && (
+                <div className="stack" style={{ gap: 8, marginTop: 14 }}>
+                  <strong>{thread.messages.length} {thread.messages.length === 1 ? "message" : "messages"}</strong>
+                  {thread.messages.map((m, i) => (
+                    <div key={i} className="card pad" style={{ padding: "8px 12px" }}>
+                      <div className="small">{[m.date || "no date", m.status, `${m.file} › ${m.tab} #${m.row}`].filter(Boolean).join(" · ")}</div>
+                      <div style={{ whiteSpace: "pre-wrap", wordBreak: "break-word" }}>{m.message || <span className="small">(no text)</span>}</div>
+                    </div>
+                  ))}
+                  <div className="small">Made from: {thread.sources.map((s) => `${s[0]} › ${s[1]} #${s[2]}`).join(" · ")}</div>
+                </div>
+              )}
             </div>
           </form>
         )}
