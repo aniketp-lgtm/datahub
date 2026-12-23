@@ -93,3 +93,44 @@ def test_the_search_follows_the_file_when_it_changes(w):
     assert len(d["sources"]) == 2
     big = next(s for s in d["sources"] if s["name"] == "second.xlsx")
     assert w.pm.post(f"/api/projects/{w.p1}/records/search", json={"file_id": big["id"]}).json()["total"] == 11
+
+
+def test_activity_tabs_become_filters_on_the_main_list(w):
+    _upload(w, w.pm)
+    d, cols = _cols(w.pm, w)
+    assert {a["tab"]: (a["rows"], a["linked"]) for a in d["activity"]} == {"Outreach": (8, 8), "Meetings": (5, 5)}
+    for name in ("Outreach: number of rows", "Outreach: Status", "Outreach: Contacted on", "Meetings: number of rows",
+                 "Meetings: Meeting date"):
+        assert cols[name]["activity"] is True and cols[name]["group"] == name.split(":")[0]
+    assert cols["Outreach: Status"]["kind"] == "choice" and cols["Outreach: Status"]["values"] == ["replied", "sent"]
+    assert cols["Outreach: Contacted on"]["kind"] == "date" and cols["Outreach: Contacted on"]["min"] == "2026-01-01"
+    st, n_out, n_meet, on = (cols["Outreach: Status"]["i"], cols["Outreach: number of rows"]["i"],
+                             cols["Meetings: number of rows"]["i"], cols["Outreach: Contacted on"]["i"])
+    assert _search(w.pm, w, filters=[{"col": st, "op": "in", "values": ["replied"]}])["total"] == 4
+    never = _search(w.pm, w, filters=[{"col": n_out, "op": "range", "min": 0, "max": 0}])      # never contacted
+    assert never["total"] == 2
+    assert _search(w.pm, w, filters=[{"col": n_meet, "op": "range", "min": 1}])["total"] == 5
+    both = _search(w.pm, w, filters=[{"col": n_meet, "op": "range", "min": 1}, {"col": st, "op": "in", "values": ["sent"]}])
+    assert both["total"] == 3
+    when = _search(w.pm, w, filters=[{"col": on, "op": "dates", "after": "2026-01-03", "before": "2026-01-05"}])
+    assert when["total"] == 3
+    shown = _search(w.pm, w, sort={"col": on, "dir": "desc"}, limit=2)                          # latest contact first
+    assert [r["cells"][on] for r in shown["rows"]] == ["2026-01-08", "2026-01-07"]
+    assert len(shown["rows"][0]["cells"]) == len(d["columns"])
+
+
+def test_dates_are_read_day_first_and_with_month_names():
+    from app.records import parse_date
+    assert parse_date("2026-09-10").isoformat() == "2026-09-10"
+    assert parse_date("12/09/2026").isoformat() == "2026-09-12"          # 12 September, as written in India
+    assert parse_date("3-1-26").isoformat() == "2026-01-03"
+    assert parse_date("5 Mar 2026").isoformat() == "2026-03-05" and parse_date("March 5, 2026").isoformat() == "2026-03-05"
+    assert parse_date("n/a") is None and parse_date("31/02/2026") is None
+
+
+def test_a_tab_without_a_company_column_is_reported_not_linked(w):
+    tabs = _real_like() + [("Tele", [["Caller", "Result"]] + [[f"A{i}", ["yes", "no"][i % 2]] for i in range(6)])]
+    _upload(w, w.pm, tabs)
+    d, _ = _cols(w.pm, w)
+    # such a tab is a separate list, not activity, so it is simply not part of this page
+    assert {a["tab"] for a in d["activity"]} == {"Outreach", "Meetings"}

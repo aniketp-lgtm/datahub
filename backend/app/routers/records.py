@@ -18,11 +18,13 @@ router = APIRouter(prefix="/api", tags=["records"])
 
 class FilterIn(BaseModel):
     col: int
-    op: str = Field(pattern="^(in|range|contains|empty|filled)$")
+    op: str = Field(pattern="^(in|range|dates|contains|empty|filled)$")
     values: list[str] = Field(default_factory=list, max_length=60)
     min: float | None = None
     max: float | None = None
     text: str = Field(default="", max_length=200)
+    after: str = Field(default="", max_length=30)
+    before: str = Field(default="", max_length=30)
 
 
 class SortIn(BaseModel):
@@ -68,10 +70,10 @@ def describe(project_id: uuid.UUID, file_id: uuid.UUID | None = None, user: User
     files, f, entry = _entry(db, project.id, file_id)
     reveal = perm.can_upload(db, user, project)
     out = {"project": {"id": project.id, "name": project.name}, "can_reveal": reveal,
-           "sources": [{"id": x.id, "name": x.name} for x in files], "file": None, "tab": "", "others": [],
+           "sources": [{"id": x.id, "name": x.name} for x in files], "file": None, "tab": "", "others": [], "activity": [],
            "columns": [], "total": 0}
     if f is not None and entry["sheet"] is not None:
-        out.update(file={"id": f.id, "name": f.name}, tab=entry["tab"], others=entry["others"], total=len(entry["sheet"].rows),
+        out.update(file={"id": f.id, "name": f.name}, tab=entry["tab"], others=entry["others"], activity=entry["activity"], total=len(entry["sheet"].rows),
                    columns=entry["columns"])
     return out
 

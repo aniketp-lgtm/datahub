@@ -3,12 +3,12 @@ import { Link, useParams } from "react-router-dom";
 import { api } from "../api";
 import { Status, useApp, useLoad } from "../ctx";
 
-type Col = { i: number; name: string; group: string; kind: "text" | "choice" | "number"; filled: number; sensitive: boolean; values?: string[]; min?: number; max?: number };
+type Col = { i: number; name: string; group: string; kind: "text" | "choice" | "number" | "date"; filled: number; sensitive: boolean; activity?: boolean; values?: string[]; min?: number | string; max?: number | string };
 type Info = {
   project: { id: string; name: string }; can_reveal: boolean; sources: { id: string; name: string }[];
-  file: { id: string; name: string } | null; tab: string; others: string[]; columns: Col[]; total: number;
+  file: { id: string; name: string } | null; tab: string; others: string[]; activity: { tab: string; rows: number; linked: number; note: string }[]; columns: Col[]; total: number;
 };
-type Filter = { col: number; op: "in" | "range" | "contains"; values: string[]; min: number | null; max: number | null; text: string };
+type Filter = { col: number; op: "in" | "range" | "contains" | "dates"; values: string[]; min: number | null; max: number | null; text: string; after: string; before: string };
 type Row = { row: number; cells: string[] };
 type Result = { total: number; rows: Row[] };
 const PAGE = 50;
@@ -33,14 +33,20 @@ function FilterEditor({ col, value, onChange, onDone }: { col: Col; value: Filte
           <input type="number" aria-label="To" placeholder={`to ${col.max}`} value={value.max ?? ""} onChange={(e) => onChange({ ...value, max: e.target.value === "" ? null : Number(e.target.value) })} />
         </div>
       )}
+      {col.kind === "date" && (
+        <div className="stack" style={{ gap: 6 }}>
+          <label className="small">From<input type="date" min={String(col.min)} max={String(col.max)} value={value.after} onChange={(e) => onChange({ ...value, after: e.target.value })} /></label>
+          <label className="small">To<input type="date" min={String(col.min)} max={String(col.max)} value={value.before} onChange={(e) => onChange({ ...value, before: e.target.value })} /></label>
+        </div>
+      )}
       {col.kind === "text" && <input type="text" autoFocus aria-label="Contains" placeholder="contains…" value={value.text} onChange={(e) => onChange({ ...value, text: e.target.value })} onKeyDown={(e) => e.key === "Enter" && onDone()} />}
       <div><button className="btn sm" onClick={onDone}>Done</button></div>
     </div>
   );
 }
 
-const active = (f: Filter) => (f.op === "in" ? f.values.length > 0 : f.op === "range" ? f.min !== null || f.max !== null : f.text.trim() !== "");
-const describe = (f: Filter, c: Col) => (f.op === "in" ? `${c.name}: ${f.values.join(", ")}` : f.op === "range" ? `${c.name}: ${f.min ?? "…"} to ${f.max ?? "…"}` : `${c.name} contains “${f.text}”`);
+const active = (f: Filter) => (f.op === "in" ? f.values.length > 0 : f.op === "range" ? f.min !== null || f.max !== null : f.op === "dates" ? f.after !== "" || f.before !== "" : f.text.trim() !== "");
+const describe = (f: Filter, c: Col) => (f.op === "in" ? `${c.name}: ${f.values.join(", ")}` : f.op === "range" ? `${c.name}: ${f.min ?? "…"} to ${f.max ?? "…"}` : f.op === "dates" ? `${c.name}: ${f.after || "…"} to ${f.before || "…"}` : `${c.name} contains “${f.text}”`);
 
 export default function Records() {
   const { projectId } = useParams();
@@ -75,12 +81,14 @@ export default function Records() {
 
   if (!d) return info.error ? <div className="card empty">This project was not found, or you do not have access to it. <Link to="/">Back to projects</Link></div> : <Status error="" loading />;
   const cols = d.columns;
-  const visible = cols.filter((c) => (hidden ? !hidden.has(c.i) : c.filled >= 0.3)).slice(0, hidden ? 200 : 8);
+  const filtered = new Set(filters.filter(active).map((f) => f.col));
+  const visible = hidden ? cols.filter((c) => !hidden.has(c.i) || filtered.has(c.i)).slice(0, 200)
+    : [...cols.filter((c) => !c.activity && c.filled >= 0.3).slice(0, 8), ...cols.filter((c) => c.activity && filtered.has(c.i))];  // an activity column you filter on is shown, to see why a row matched
   const byIndex = (i: number) => cols.find((c) => c.i === i)!;
   const setFilter = (f: Filter) => setFilters((all) => [...all.filter((x) => x.col !== f.col), f]);
   const addFilter = (i: number) => {
     const c = byIndex(i);
-    if (!filters.some((x) => x.col === i)) setFilter({ col: i, op: c.kind === "choice" ? "in" : c.kind === "number" ? "range" : "contains", values: [], min: null, max: null, text: "" });
+    if (!filters.some((x) => x.col === i)) setFilter({ col: i, op: c.kind === "choice" ? "in" : c.kind === "number" ? "range" : c.kind === "date" ? "dates" : "contains", values: [], min: null, max: null, text: "", after: "", before: "" });
     setOpen(i);
   };
   const total = res?.total ?? 0;
@@ -104,6 +112,10 @@ export default function Records() {
         )}
       </div>
 
+      {d.file && d.activity.length > 0 && (
+        <div className="small">Activity tabs used as filters: {d.activity.map((a) => `${a.tab} (${a.linked} of ${a.rows} rows tied to a company${a.note ? `; ${a.note}` : ""})`).join(" · ")}</div>
+      )}
+
       {!d.file && <div className="card empty">Upload a spreadsheet to the project, or link a Google Sheet, and its main list appears here. <Link to={`/projects/${d.project.id}`}>Go to the files</Link></div>}
 
       {d.file && (
@@ -113,7 +125,14 @@ export default function Records() {
               <input type="search" style={{ flex: "1 1 280px" }} aria-label="Search all columns" placeholder="Search every column… (every word must match)" value={q} onChange={(e) => setQ(e.target.value)} />
               <select aria-label="Add a filter" value="" onChange={(e) => e.target.value !== "" && addFilter(Number(e.target.value))}>
                 <option value="">Add a filter…</option>
-                {cols.filter((c) => d.can_reveal || !c.sensitive).map((c) => <option key={c.i} value={c.i}>{c.group ? `${c.group} · ` : ""}{c.name}</option>)}
+                <optgroup label={`Columns of ${d.tab}`}>
+                  {cols.filter((c) => !c.activity && (d.can_reveal || !c.sensitive)).map((c) => <option key={c.i} value={c.i}>{c.group ? `${c.group} · ` : ""}{c.name}</option>)}
+                </optgroup>
+                {Array.from(new Set(cols.filter((c) => c.activity).map((c) => c.group))).map((g) => (
+                  <optgroup key={g} label={`Activity: ${g}`}>
+                    {cols.filter((c) => c.activity && c.group === g).map((c) => <option key={c.i} value={c.i}>{c.name.replace(`${g}: `, "")}</option>)}
+                  </optgroup>
+                ))}
               </select>
               <details style={{ position: "relative" }}>
                 <summary className="btn">Columns</summary>
