@@ -109,9 +109,9 @@ export function RecordsPanel({ projectId, mode, onLoaded }: { projectId: string;
   if (!d) return info.error ? <div className="card empty">{/not found/i.test(info.error) ? "This project was not found, or you do not have access to it." : info.error} <Link to="/">Back to projects</Link></div> : <Status error="" loading />;
   const cols = d.columns;
   const filtered = new Set(filters.filter(active).map((f) => f.col));
-  const pick = (g: string, n: number) => cols.filter((c) => c.group === g && c.filled >= 0.3).slice(0, n);
+  const pick = (g: string, n: number) => cols.filter((c) => c.group === g && c.filled > 0).slice(0, n);  // in the master the main columns are always shown, as long as something is in them
   const firstColumns = master
-    ? [...cols.filter((c) => c.name === "ID"), ...pick("Person", 3), ...pick("Firmographics", 3), ...cols.filter((c) => ["Messages", "Latest status", "Latest message date"].includes(c.name))]
+    ? [...cols.filter((c) => c.name === "ID"), ...pick("Person", 3), ...pick("Firmographics", 3), ...cols.filter((c) => ["Messages", "Latest status", "Completeness %"].includes(c.name))]
     : cols.filter((c) => !c.activity && c.filled >= 0.3).slice(0, 8);
   const visible = hidden ? cols.filter((c) => !hidden.has(c.i) || filtered.has(c.i)).slice(0, 200)
     : [...firstColumns, ...cols.filter((c) => c.activity && filtered.has(c.i))];  // an activity column you filter on is shown, to see why a row matched

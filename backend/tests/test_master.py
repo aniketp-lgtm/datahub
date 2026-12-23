@@ -175,3 +175,15 @@ def test_columns_are_matched_by_meaning():
     assert detect("Anything", ["https://www.linkedin.com/in/x", "https://www.linkedin.com/in/y"]) == "person_li"
     assert detect("Reply status", ["sent", "replied"]) == "status"
     assert detect("Notes to self", ["hello there"]) is None
+
+
+def test_the_most_complete_rows_come_first(w):
+    rows = [["Name", "Company", "Job title", "Email"],
+            ["", "", "", "zed@example.com"], ["Amy One", "Amy Co Pvt Ltd", "", ""],
+            ["Bob Full", "Bob Co Pvt Ltd", "CEO", "bob@example.com"], ["Cat Two", "Cat Co Pvt Ltd", "CTO", ""]]
+    w.upload(w.pm, name="mixed.xlsx", content=_workbook([("List", rows)]))
+    build(w)
+    d, cols = describe(w)
+    r = view(w, limit=100)["rows"]
+    assert [x["cells"][cols["Name"]["i"]] for x in r] == ["Bob Full", "Cat Two", "Amy One", ""]
+    assert [x["cells"][cols["Completeness %"]["i"]] for x in r] == ["100", "75", "50", "25"]

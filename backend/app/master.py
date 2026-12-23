@@ -243,7 +243,13 @@ def build_data(db: Session, project_id) -> dict:
     groups: dict[int, list[int]] = {}
     for i in range(len(usable)):
         groups.setdefault(uf.find(i), []).append(i)
-    merged = sorted(groups.values(), key=lambda g: g[0])
+    std = [k for k, _ in PERSON + FIRM]
+
+    def filled(g):  # how many of the standard fields at least one row of the group knows
+        return sum(1 for k in std if any(usable[i]["fields"].get(k) for i in g))
+
+    merged = sorted(groups.values(), key=lambda g: (-filled(g), g[0]))  # the most complete people come first
+    top = max((filled(g) for g in merged), default=0) or 1
 
     def richness(r):
         return -(len(r["fields"]) + len(r["other"]))
@@ -277,7 +283,7 @@ def build_data(db: Session, project_id) -> dict:
         if msgs:
             messages[pid] = msgs
         trace[pid] = [[m["file"], m["tab"], m["row"]] for m in sorted((usable[i] for i in g), key=lambda r: (r["file"], r["tab"], r["row"]))]
-        out_rows.append({"id": pid, "fields": merged_fields, "other": other, "msgs": msgs, "trace": trace[pid]})
+        out_rows.append({"id": pid, "complete": round(100 * filled(g) / top), "fields": merged_fields, "other": other, "msgs": msgs, "trace": trace[pid]})
 
     present = lambda key: any(r["fields"].get(key) for r in out_rows)
     cols: list[dict] = [{"name": "ID", "group": ""}]
@@ -290,7 +296,7 @@ def build_data(db: Session, project_id) -> dict:
         cols += [{"name": n, "group": "Messages"} for n in ("Messages", "Latest message", "Latest message date", "Latest status", "First message date")]
     other_names = [h for k, h in other_cols.items() if any(k in r["other"] for r in out_rows)][:MAX_OTHER]
     cols += [{"name": h, "group": "Other"} for h in other_names]
-    cols += [{"name": "Sources", "group": ""}]
+    cols += [{"name": "Completeness %", "group": ""}, {"name": "Sources", "group": ""}]
     table = []
     for r in out_rows:
         row = [r["id"]] + [r["fields"].get(k, "") for k in person_keys + firm_keys]
@@ -301,6 +307,7 @@ def build_data(db: Session, project_id) -> dict:
                     (last["status"] if last else ""), (m[0]["date"] if m else "")]
         row += [r["other"].get(norm(h), ("", ""))[1] for h in other_names]
         t = r["trace"]
+        row.append(str(r["complete"]))
         row.append(f"{t[0][0]} › {t[0][1]} #{t[0][2]}" + (f" (+{len(t) - 1} more)" if len(t) > 1 else ""))
         table.append(row)
     sources: dict[tuple, int] = {}
