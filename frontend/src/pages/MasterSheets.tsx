@@ -88,7 +88,7 @@ export default function MasterSheets() {
             . People who only share a name are never merged.
           </div>}
           {m.built && (m.review?.length > 0 || m.left_out?.length > 0 || m.stats?.no_identity > 0) && (
-            <details className="card pad" style={{ background: "var(--surface-2)" }} open={m.review?.length > 0}>
+            <details className="card pad" style={{ background: "var(--surface-2)" }}>
               <summary><strong>Needs a look</strong> <span className="small">· {m.review?.length ?? 0} {m.review?.length === 1 ? "column" : "columns"} DataHub is unsure about · {m.stats?.no_identity ?? 0} rows left out</span></summary>
               <div className="stack" style={{ gap: 10, marginTop: 10 }}>
                 {m.review?.map((r: any) => (
