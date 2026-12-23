@@ -108,7 +108,7 @@ _DATE_FORMATS = ("%d %b %Y", "%d %B %Y", "%b %d, %Y", "%B %d, %Y", "%d-%b-%Y", "
 
 def parse_date(text: str) -> date | None:
     """ISO dates, day-first dates (12/09/2026, as written in India) and dates with a month name."""
-    t = (text or "").strip()
+    t = re.sub(r"^(\d{1,2})(st|nd|rd|th)\b", r"\1", (text or "").strip())  # "26th Feb 2026"
     m = re.match(r"^(\d{4})-(\d{1,2})-(\d{1,2})", t)
     try:
         if m:

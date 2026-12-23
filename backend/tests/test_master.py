@@ -187,3 +187,193 @@ def test_the_most_complete_rows_come_first(w):
     r = view(w, limit=100)["rows"]
     assert [x["cells"][cols["Name"]["i"]] for x in r] == ["Bob Full", "Cat Two", "Amy One", ""]
     assert [x["cells"][cols["Completeness %"]["i"]] for x in r] == ["100", "75", "50", "25"]
+
+
+ODD = [["Lead", "Org", "Email", "Notes"],
+       ["Asha Rao", "Asha Foods Pvt Ltd", "asha@example.com", "met at expo"],
+       ["Vikram Shah", "Shah Metals Ltd", "vikram@example.com", "call back"],
+       ["Meera Iyer", "Iyer Tech Solutions", "meera@example.com", "warm"],
+       ["", "", "", "orphan note one"], ["", "", "", "orphan note two"]]
+
+
+def choose(w, column, field, client=None):
+    return (client or w.pm).put(f"/api/projects/{w.p1}/master/columns", json={"column": column, "field": field})
+
+
+def test_a_wrong_match_can_be_fixed_and_the_choice_is_remembered(w):
+    w.upload(w.pm, name="odd.xlsx", content=_workbook([("List", ODD)]))
+    meta = build(w)
+    d, cols = describe(w)
+    assert "Lead" in cols and "Org" not in cols or "Company" in cols                       # whatever it guessed, check the picker
+    r = choose(w, "Lead", "name")
+    assert r.status_code == 200, r.text
+    d, cols = describe(w)
+    assert "Name" in cols and "Lead" not in cols
+    names = [x["cells"][cols["Name"]["i"]] for x in view(w, limit=100)["rows"]]
+    assert sorted(names) == ["Asha Rao", "Meera Iyer", "Vikram Shah"]
+    row = next(x for x in d["master"]["mapping"] if x["column"] == "Lead")
+    assert row["field"] == "Name" and row["choice"] == "name" and row["note"] == "chosen by a person"
+    # the choice survives a rebuild and a new file with the same header
+    w.upload(w.pm, name="odd2.xlsx", content=_workbook([("List", ODD[:2] + [["Neha Jain", "Jain Retail Pvt Ltd", "neha@example.com", "x"]])]))
+    build(w)
+    d, cols = describe(w)
+    assert d["total"] == 4 and "Lead" not in cols
+    # back to automatic
+    choose(w, "Lead", None)
+    assert next(x for x in describe(w)[0]["master"]["mapping"] if x["column"] == "Lead")["choice"] == ""
+
+
+def test_columns_can_be_kept_under_their_own_name_or_left_out(w):
+    w.upload(w.pm, name="odd.xlsx", content=_workbook([("List", ODD)]))
+    build(w)
+    choose(w, "Lead", "name")
+    choose(w, "Notes", "skip")
+    d, cols = describe(w)
+    assert "Notes" not in cols
+    choose(w, "Notes", "other")
+    d, cols = describe(w)
+    assert cols["Notes"]["group"] == "Other"
+    choose(w, "Org", "other")
+    assert "Company" not in describe(w)[1] and "Org" in describe(w)[1]
+
+
+def test_only_project_managers_choose_and_only_real_fields(w):
+    w.upload(w.pm, name="odd.xlsx", content=_workbook([("List", ODD)]))
+    build(w)
+    assert choose(w, "Lead", "name", w.emp).status_code == 403
+    assert choose(w, "Lead", "name", w.outsider).status_code == 404
+    assert choose(w, "Lead", "bank account").status_code == 400
+    assert choose(w, "  ", "name").status_code == 400
+
+
+def test_unsure_columns_and_left_out_rows_are_listed(w):
+    rows = [["Prospects", "Company", "Batch ref", "Email"]]
+    rows += [[f"Org {i}", f"Firm {i} Pvt Ltd", f"R-{i}", f"p{i}@example.com"] for i in range(5)]   # "Prospects" holds companies
+    rows += [["", "", "R-9", ""], ["", "", "R-10", ""]]
+    w.upload(w.pm, name="u.xlsx", content=_workbook([("List", rows)]))
+    meta = build(w)
+    review = {x["column"]: x for x in describe(w)[0]["master"]["review"]}
+    assert "do not look like people" in review["Prospects"]["why"] and review["Prospects"]["samples"][0] == "Org 0"
+    assert "matches no standard field" in review["Batch ref"]["why"]
+    assert "Email" not in review
+    left = describe(w)[0]["master"]["left_out"]
+    assert len(left) == 2 and left[0]["seen"] == ["R-9"]
+    choose(w, "Prospects", "company")                                                   # after a person decides, it is not flagged again
+    assert "Prospects" not in {x["column"] for x in describe(w)[0]["master"]["review"]}
+
+
+def test_first_and_last_name_columns_make_one_name(w):
+    rows = [["First name", "Last name", "Company", "Email"],
+            ["Asha", "Rao", "Asha Foods Pvt Ltd", "asha@example.com"], ["Vikram", "Shah", "Shah Metals Ltd", "vikram@example.com"],
+            ["Meera", "Iyer", "Iyer Tech Solutions", "meera@example.com"]]
+    w.upload(w.pm, name="split.xlsx", content=_workbook([("List", rows)]))
+    build(w)
+    d, cols = describe(w)
+    assert "Name" in cols and "Company" in cols and "First name" not in cols
+    assert sorted(x["cells"][cols["Name"]["i"]] for x in view(w, limit=100)["rows"]) == ["Asha Rao", "Meera Iyer", "Vikram Shah"]
+    assert d["master"]["review"] == []
+
+
+SEQ_HEAD = ["Institution / Campus Name", "LinkedIn Page URL", "Name", "Designation", "Prospect LinkedIn Profile",
+            "1st-level message", "Sent Date", "Response", "2nd-level message", "Sent Date", "Response", "3rd level message", "Sent Date", "Response"]
+
+
+def seq_book():
+    li = "https://www.linkedin.com/in/"
+    outreach = [SEQ_HEAD,
+                ["Asha University", "linkedin.com/school/asha", "Asha Rao", "Registrar", li + "asha-rao",
+                 "Hi Asha, great to connect with you here.", "22/01", "N/A", "Following up on my earlier note, Asha.", "29/01", "Thanks, tell me more", "-", "-", "-"],
+                ["Asha University", "linkedin.com/school/asha", "Vikram Shah", "DirectorN/A Administration", li + "vikram-shah",
+                 "Hi Vikram, great to connect with you here.", "23/01", "-", "-", "-", "-", "-", "-", "-"],
+                ["Asha University", "linkedin.com/school/asha", "Meera Iyer", "Dean", li + "meera-iyer",
+                 "Hi Meera, great to connect with you here.", "24/01", "-", "-", "-", "-", "-", "-", "-"]]
+    companies = [["Institution / Campus Name", "Campus Type", "City & State", "LinkedIn Page URL"],
+                 ["Asha University", "University", "Pune", "linkedin.com/school/asha"],
+                 ["Lonely College", "College", "Goa", "linkedin.com/school/lonely"],
+                 ["Third College", "College", "Delhi", "LinkedIn"]]
+    return _workbook([("Outreach", outreach), ("Accounts", companies)])
+
+
+def test_a_sequence_of_messages_becomes_a_timeline_with_replies(w):
+    w.upload(w.pm, name="seq.xlsx", content=seq_book())
+    meta = build(w)
+    d, cols = describe(w)
+    assert d["master"]["stats"]["messages"] == 4                                       # 2 steps for Asha, 1 each for Vikram and Meera; "-" is nothing
+    row = view(w, q="asha rao")["rows"][0]
+    assert row["cells"][cols["Messages"]["i"]] == "2" and row["cells"][cols["Replies"]["i"]] == "1"
+    pid = row["cells"][cols["ID"]["i"]]
+    got = w.pm.get(f"/api/projects/{w.p1}/master/messages?prospect={pid}").json()["messages"]
+    assert [m["stage"] for m in got] == ["1st-level message", "2nd-level message"]
+    assert got[0]["status"] == "sent" and got[0]["reply"] == "" and got[0]["date"] == "22/01"   # "N/A" is not a reply
+    assert got[1]["status"] == "replied" and got[1]["reply"] == "Thanks, tell me more"
+    mapping = [x for x in d["master"]["mapping"] if x["tab"] == "Outreach"]
+    assert all(x["field"] == "Message sequence" for x in mapping if x["column"].startswith(("1st", "2nd", "3rd", "Response", "Sent")))
+
+
+def test_company_details_are_added_to_its_people_and_unreached_companies_stay_listed(w):
+    w.upload(w.pm, name="seq.xlsx", content=seq_book())
+    build(w)
+    d, cols = describe(w)
+    rows = view(w, limit=100)["rows"]
+    by = {r["cells"][cols["Name"]["i"]]: r for r in rows}
+    assert by["Asha Rao"]["cells"][cols["Location"]["i"]] == "Pune"                     # from the company list, not the outreach tab
+    assert by["Vikram Shah"]["cells"][cols["Industry / type"]["i"]] == "University"
+    firms = [r["cells"][cols["Company"]["i"]] for r in rows if not r["cells"][cols["Name"]["i"]]]
+    assert sorted(firms) == ["Lonely College", "Third College"]                         # nobody to reach there yet
+    assert d["master"]["stats"]["company_rows_attached"] == 1
+
+
+def test_placeholders_are_empty_and_glued_na_is_repaired(w):
+    w.upload(w.pm, name="seq.xlsx", content=seq_book())
+    build(w)
+    d, cols = describe(w)
+    row = view(w, q="vikram")["rows"][0]
+    assert row["cells"][cols["Job title"]["i"]] == "Director- Administration"           # not "DirectorN/A Administration"
+    assert "LinkedIn" not in {c for c in row["cells"]}                                  # the word is not a link
+
+
+def test_a_header_with_repeated_labels_is_still_a_header():
+    from app.rows import parse_sheets
+    s = parse_sheets("a.xlsx", seq_book())[0]
+    assert s.headers[0] == "Institution / Campus Name" and s.headers[6] == "Sent Date" and s.headers[9] == "Sent Date (2)"
+    assert len(s.rows) == 3
+
+
+def test_a_contact_column_gives_email_and_phone(w):
+    rows = [["Prospect Name", "Company", "Contact Info"],
+            ["Asha Rao", "Asha Foods Pvt Ltd", "9535533366.0"],
+            ["Vikram Shah", "Shah Metals Ltd", "918022961461\n+918023219295"],
+            ["Meera Iyer", "Iyer Tech Solutions", "meera@example.com / +91 98765 43210"]]
+    w.upload(w.pm, name="c.xlsx", content=_workbook([("List", rows)]))
+    build(w)
+    d, cols = describe(w)
+    by = {r["cells"][cols["Name"]["i"]]: r["cells"] for r in view(w, limit=100)["rows"]}
+    assert by["Asha Rao"][cols["Phone"]["i"]] == "9535533366"
+    assert by["Vikram Shah"][cols["Phone"]["i"]].count(";") == 1
+    assert by["Meera Iyer"][cols["Email"]["i"]] == "meera@example.com" and by["Meera Iyer"][cols["Phone"]["i"]] == "+919876543210"
+
+
+def test_a_shared_switchboard_number_does_not_merge_different_people(w):
+    rows = [["Prospect Name", "Company", "Phone"],
+            ["Asha Rao", "Asha Foods Pvt Ltd", "+918022961315"], ["Vikram Shah", "Shah Metals Ltd", "+918022961315"],
+            ["Asha Rao", "Asha Foods Pvt Ltd", "+918022961315"], ["Dr. Asha Rao", "Asha Foods Private Limited", "+918022961315"]]
+    w.upload(w.pm, name="p.xlsx", content=_workbook([("List", rows)]))
+    meta = build(w)
+    d, cols = describe(w)
+    names = sorted(r["cells"][cols["Name"]["i"]] for r in view(w, limit=100)["rows"])
+    assert "Vikram Shah" in names and sum(n.endswith("Asha Rao") for n in names) <= 2
+    assert d["master"]["stats"]["kept_apart"] >= 1
+
+
+def test_a_link_label_is_replaced_by_the_address_behind_it():
+    from openpyxl import Workbook
+    from app.rows import parse_sheets
+    wb = Workbook()
+    ws = wb.active
+    ws.append(["Company", "LinkedIn Page URL"])
+    for i in range(3):
+        ws.append([f"Firm {i}", "LinkedIn"])
+        ws.cell(row=ws.max_row, column=2).hyperlink = f"https://www.linkedin.com/company/firm-{i}"
+    buf = io.BytesIO()
+    wb.save(buf)
+    assert [r[1] for _, r in parse_sheets("l.xlsx", buf.getvalue())[0].rows] == [f"https://www.linkedin.com/company/firm-{i}" for i in range(3)]

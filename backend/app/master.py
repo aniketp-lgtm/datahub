@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 
 from . import sheetutil as cm
 from .config import get_settings
-from .models import File, MasterSheet, now
+from .models import File, MasterOverride, MasterSheet, now
 from .records import parse_date
 from .rows import Sheet, norm, parse_sheets
 from .storage import get_storage
@@ -25,7 +25,7 @@ log = logging.getLogger("datahub.master")
 PERSON = [("name", "Name"), ("title", "Job title"), ("email", "Email"), ("phone", "Phone"), ("person_li", "LinkedIn (person)")]
 FIRM = [("company", "Company"), ("company_li", "LinkedIn (company)"), ("website", "Website"), ("industry", "Industry / type"),
         ("location", "Location"), ("revenue", "Revenue"), ("size", "Size"), ("score", "Score")]
-LABEL = dict(PERSON + FIRM + [("message", "Message"), ("msg_date", "Message date"), ("status", "Status")])
+LABEL = dict(PERSON + FIRM + [("contact", "Email / phone"), ("first", "First name"), ("last", "Last name"), ("message", "Message"), ("msg_date", "Message date"), ("status", "Status")])
 MAX_OTHER = 40
 
 _COMPANY = re.compile(r"\b(company|companies|institution|institute|campus|organi[sz]ation|org|account|firm|business|school|college|"
@@ -50,6 +50,80 @@ _FIRM_WORDS = re.compile(r"\b(ltd|limited|pvt|private|inc|llp|llc|corp|company|t
                          r"consulting|association|campus|international|public|residential)\b", re.I)
 
 
+_ZERO = re.compile("[\u200b\u200c\u200d\ufeff]")
+_GLUED = re.compile(r"(?<=[A-Za-z])N/A|N/A(?=[A-Za-z])")  # a hyphen that a find-and-replace turned into "N/A": "DirectorN/A Administration"
+_EMPTY = {"n/a", "na", "n.a.", "n.a", "-", "–", "—", "--", "none", "nil", "null", "not found", "not available", "unknown", "tbd",
+          "?", "nan", "no data", "not applicable", "no response", "no reply"}
+_EMAILS = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+_PHONES = re.compile(r"\+?\d[\d\s().-]{7,}\d")
+_CONTACT = re.compile(r"\bcontact (info|information|details?|no|numbers?)\b|\bphone ?/ ?e-?mail\b|\be-?mail ?/ ?phone\b")
+_NOTE = re.compile(r"\b(details?|remarks?|comments?|feedback|action items?|summary|notes?)\b")
+_STEP = re.compile(r"(\b\d+\s*(st|nd|rd|th)\b.*\b(message|msg|follow ?up|touch|reminder|note)\b)|"
+                   r"(\b(message|msg|follow ?up|touch|reminder)\s*(no\.?\s*)?#?\d+\b)")
+_RATING = {"high", "medium", "low", "very high", "very low", "hot", "warm", "cold", "a", "b", "c"}
+
+
+def clean(v: str) -> str:
+    """A cell as it really is: invisible characters removed, "N/A" glued to a word repaired, and "N/A", "-" and the like
+    read as empty."""
+    v = _GLUED.sub("-", _ZERO.sub("", v)).strip()
+    return "" if v.casefold() in _EMPTY else v
+
+
+def contact(v: str) -> tuple[str, str]:
+    """The emails and the phone numbers in one cell, each as text joined by "; "."""
+    v = re.sub(r"(\d)\.0\b", r"\1", v)
+    mails = list(dict.fromkeys(m.lower() for m in _EMAILS.findall(v)))
+    body = re.sub(r"\b\d{4}-\d{1,2}-\d{1,2}\b|\b\d{1,2}[/.]\d{1,2}[/.]\d{2,4}\b", " ", _EMAILS.sub(" ", v))  # dates are not numbers to call
+    phones = list(dict.fromkeys(re.sub(r"[^\d+]", "", t) for t in _PHONES.findall(body)))
+    good = [p for p in phones if sum(c.isdigit() for c in p) >= (8 if p.startswith("+") else 10)]
+    same = {}
+    for p in good:  # 7419748953 and +917419748953 are one number
+        key = re.sub(r"\D", "", p)[-10:]
+        if key not in same or (p.startswith("+") and not same[key].startswith("+")):
+            same[key] = p
+    return "; ".join(mails), "; ".join(same.values())
+
+
+def valid(field: str, v: str) -> str:
+    """The value if it can be what the column says, else "" (a city in a LinkedIn column, the word "LinkedIn")."""
+    low = v.lower()
+    if field == "person_li":
+        return v if "linkedin.com" in low and ("/in/" in low or "/pub/" in low) else ""
+    if field == "company_li":
+        return v if "linkedin.com/" in low and "/in/" not in low else ""
+    if field == "email":
+        return contact(v)[0]
+    if field == "phone":
+        return contact(v)[1]
+    if field == "website":
+        return v if re.match(r"^(https?://)?[\w.-]+\.[a-z]{2,}", v, re.I) else ""
+    return v
+
+
+def sequence(headers: list[str]) -> list[dict]:
+    """Columns that repeat a step of an outreach sequence (1st-level message, Sent Date, Response, 2nd-level message, …):
+    one block per message column, holding that message's date and the reply. Needs at least two message columns."""
+    heads = [norm(h) for h in headers]
+    starts = [i for i, h in enumerate(heads) if _STEP.search(h)]
+    if len(starts) < 2:
+        return []
+    blocks = []
+    for n, a in enumerate(starts):
+        end = starts[n + 1] if n + 1 < len(starts) else len(heads)
+        b = {"stage": headers[a], "n": n + 1, "msg": a, "date": None, "reply": None, "conn": None}
+        for j in range(a + 1, end):
+            h = heads[j]
+            if re.search(r"\bconnect", h):
+                b["conn"] = b["conn"] if b["conn"] is not None else j
+            elif re.search(r"\b(response|reply|answer)\b", h) and b["reply"] is None:
+                b["reply"] = j
+            elif re.search(r"\b(date|sent|on)\b", h) and b["date"] is None:
+                b["date"] = j
+        blocks.append(b)
+    return blocks
+
+
 def _share(values: list[str], test) -> float:
     return sum(1 for v in values if test(v)) / len(values) if values else 0.0
 
@@ -71,18 +145,30 @@ def detect(header: str, values: list[str]) -> str | None:
             return "email"
         if _share(vals, lambda v: bool(_URL.match(v))) >= 0.6:
             return "website"
-    if _STATUS.search(h) and avg <= 40:
-        return "status"
+    if vals and len(vals) >= 3 and avg < 80 and _share(vals, lambda v: bool(_EMAILS.search(v)) or bool(contact(v)[1])) >= 0.5 \
+            and _share(vals, lambda v: bool(_EMAIL.match(v))) < 0.6 and not _PHONE.search(h):
+        return "contact"  # numbers and addresses together in one column, whatever its name
+    if _CONTACT.search(h) and (_share(vals, lambda v: bool(_EMAILS.search(v))) >= 0.2 or
+                               _share(vals, lambda v: bool(contact(v)[1])) >= 0.2):
+        return "contact"
+    if _STATUS.search(h):
+        return "status" if avg <= 40 else "message"  # a long "status" is a note about what happened
     if _MSG.search(h):
         return "message" if avg >= 20 else "status"
     if _PHONE.search(h) and _share(vals, lambda v: sum(c.isdigit() for c in v) >= 7) >= 0.5:
         return "phone"
+    if _NOTE.search(h) and avg >= 20:
+        return "message"
     if _TITLE.search(h):
         return "title"
     if _INDUSTRY.search(h):
         return "industry"
     if _COMPANY.search(h):
         return "company"
+    if re.search(r"\b(first|given|fore)\b", h) and re.search(r"\bnames?\b", h):
+        return "first"
+    if re.search(r"\b(last|sur|family)\b ?names?\b|\bsurname\b", h):
+        return "last"
     if _NAME.search(h):
         if _person_like(vals):
             return "name"
@@ -94,11 +180,33 @@ def detect(header: str, values: list[str]) -> str | None:
         return "revenue"
     if _SIZE.search(h):
         return "size"
-    if _SCORE.search(h) and _share(vals, lambda v: cm._number(v) is not None) >= 0.6:
+    if _SCORE.search(h) and (_share(vals, lambda v: cm._number(v) is not None) >= 0.6 or
+                             _share(vals, lambda v: v.lower() in _RATING) >= 0.6):
         return "score"
-    if len(vals) >= 3 and _share(vals, lambda v: parse_date(v) is not None) >= 0.8:
+    if _share(vals, lambda v: bool(re.fullmatch(r"\+?[\d\s()-]{9,16}", v)) and sum(c.isdigit() for c in v) >= 10) >= 0.7 and len(vals) >= 3:
+        return "phone"
+    if len(vals) >= 3 and _share(vals, lambda v: parse_date(v) is not None) >= (0.5 if re.search(r"\bdate\b", h) else 0.8):
         return "date"
     return None
+
+
+FIELDS = [(k, v) for k, v in LABEL.items()]  # what a person can pick for a column
+KEEP, LEAVE = "other", "skip"                  # "keep under its own name" and "leave out"
+
+
+def doubt(header: str, values: list[str], field: str | None, filled: float) -> str:
+    """Why DataHub is not sure about a column, in plain words. Empty when it is."""
+    h = norm(header)
+    vals = values[:300]
+    if field == "name" and not _person_like(vals):
+        return "the values do not look like people's names"
+    if field == "company" and _NAME.search(h) and not _COMPANY.search(h):
+        return "the header says name, but the values look like companies"
+    if field == "status" and _MSG.search(h):
+        return "short text under a message header, read as a status"
+    if field is None and filled >= 0.5 and values and sum(len(v) for v in values) / len(values) <= 20:
+        return "well filled, but it matches no standard field"
+    return ""
 
 
 def _day(v: str) -> str:
@@ -115,8 +223,10 @@ def _li_path(v: str) -> str:
     return m.group(1).rstrip("/").lower() if m else ""
 
 
-def _read_sources(db: Session, project_id) -> tuple[list[dict], list[dict], list[str]]:
+def _read_sources(db: Session, project_id, overrides: dict[str, str] | None = None) -> tuple[list[dict], list[dict], list[str], int]:
     """Every row of every usable tab of the project's spreadsheets, with its columns matched to standard fields."""
+    overrides = overrides or {}
+    ignored = [0]
     rows: list[dict] = []
     mapping: list[dict] = []
     notes: list[str] = []
@@ -135,18 +245,36 @@ def _read_sources(db: Session, project_id) -> tuple[list[dict], list[dict], list
                 mapping.append({"file": f.name, "tab": s.name, "column": "(whole tab)", "field": "", "group": "Skipped",
                                 "note": "not a table of records"})
                 continue
-            kinds, taken = [], set()
+            cols = [[clean(c[i]) for _, c in s.rows] for i in range(len(s.headers))]
+            blocks = sequence(s.headers)
+            in_seq = {j for b in blocks for j in (b["msg"], b["date"], b["reply"], b["conn"]) if j is not None}
+            kinds, taken, doubts, chosen = [], set(), {}, set()
             for i, h in enumerate(s.headers):
+                vals = [v for v in cols[i] if v]
+                if i in in_seq:
+                    kinds.append("seq")
+                    continue
+                if h and norm(h) in overrides:  # a person chose this column's meaning: that is final
+                    o = overrides[norm(h)]
+                    k = LEAVE if o == LEAVE else None if o == KEEP else o
+                    if k and k not in (LEAVE, "date"):
+                        taken.add(k)
+                    kinds.append(k)
+                    chosen.add(i)
+                    continue
                 if _SERIAL.match(norm(h)):
                     kinds.append("skip")
                     continue
-                k = detect(h, [c[i] for _, c in s.rows if c[i]])
+                k = detect(h, vals)
                 if k and k != "date" and k in taken:
                     k = None  # a second column of the same kind keeps its own name
                 if k and k != "date":
                     taken.add(k)
                 kinds.append(k)
-            has_msg = bool({"message", "status"} & taken)
+                why = doubt(h, vals, k, len(vals) / len(s.rows) if s.rows else 0)
+                if why and k != "date":
+                    doubts[i] = why
+            has_msg = bool({"message", "status"} & taken) or bool(blocks)
             for i, k in enumerate(kinds):
                 if k == "date":
                     kinds[i] = "msg_date" if has_msg and _DATE.search(norm(s.headers[i])) and "msg_date" not in taken else None
@@ -154,23 +282,55 @@ def _read_sources(db: Session, project_id) -> tuple[list[dict], list[dict], list
                         taken.add("msg_date")
             for i, h in enumerate(s.headers):
                 k = kinds[i]
-                group = "Skipped" if k == "skip" else "Person" if k in dict(PERSON) else "Firmographics" if k in dict(FIRM) else \
-                    "Messages" if k in ("message", "msg_date", "status") else "Other"
-                mapping.append({"file": f.name, "tab": s.name, "column": h, "field": LABEL.get(k, "") if k and k != "skip" else "",
-                                "group": group, "note": "serial number, left out" if k == "skip" else ""})
-            for row_no, cells in s.rows:
+                group = "Skipped" if k == "skip" else "Person" if k in dict(PERSON) or k in ("first", "last", "contact") else \
+                    "Firmographics" if k in dict(FIRM) else "Messages" if k in ("message", "msg_date", "status", "seq") else "Other"
+                note = "serial number, left out" if k == "skip" and i not in chosen else "left out by choice" if k == "skip" else \
+                    "chosen by a person" if i in chosen else "step of the outreach sequence" if k == "seq" else ""
+                mapping.append({"file": f.name, "tab": s.name, "column": h, "key": norm(h), "field": "Message sequence" if k == "seq" else
+                                LABEL.get(k, "") if k and k != "skip" else "",
+                                "choice": overrides.get(norm(h), ""), "group": group, "note": note, "doubt": doubts.get(i, ""),
+                                "samples": list(dict.fromkeys(v for v in cols[i] if v))[:3]})
+            for r_i, (row_no, cells) in enumerate(s.rows):
                 fields, other = {}, {}
                 for i, k in enumerate(kinds):
-                    v = cells[i].strip()
-                    if not v or k == "skip":
+                    v = cols[i][r_i]
+                    if not v or k in ("skip", "seq") or norm(v) == norm(s.headers[i]):  # empty, or the header word again
                         continue
+                    if k == "contact":
+                        mail, phone = contact(v)
+                        if mail:
+                            fields.setdefault("email", mail)
+                        if phone:
+                            fields.setdefault("phone", phone)
+                        continue
+                    if k and k not in ("msg_date",) and k in ("person_li", "company_li", "email", "phone", "website"):
+                        good = valid(k, v)
+                        if not good and k == "company_li" and re.match(r"https?://", v) and "website" not in fields:
+                            fields["website"] = v  # a web address in the LinkedIn column is the company's own site
+                            continue
+                        if not good:
+                            ignored[0] += 1
+                            continue
+                        v = good
                     if k:
                         fields[k] = _day(v) if k == "msg_date" else v
                     else:
                         other[s.headers[i]] = v
-                if fields or other:
-                    rows.append({"file": f.name, "tab": s.name, "row": row_no, "fields": fields, "other": other})
-    return rows, mapping, notes
+                if "first" in fields or "last" in fields:  # a first and a last name column make one name
+                    joined = " ".join(x for x in (fields.pop("first", ""), fields.pop("last", "")) if x)
+                    fields["name"] = f"{fields['name']}" if fields.get("name") else joined
+                events = []
+                for b in blocks:
+                    text = cols[b["msg"]][r_i]
+                    reply = cols[b["reply"]][r_i] if b["reply"] is not None else ""
+                    if text or reply:
+                        date = cols[b["date"]][r_i] if b["date"] is not None else ""
+                        conn = cols[b["conn"]][r_i] if b["conn"] is not None else ""
+                        events.append({"stage": b["stage"], "n": b["n"], "date": _day(date) if date else "", "message": text,
+                                       "reply": reply, "status": "replied" if reply else "sent", "note": conn})
+                if fields or other or events:
+                    rows.append({"file": f.name, "tab": s.name, "row": row_no, "fields": fields, "other": other, "events": events})
+    return rows, mapping, notes, ignored[0]
 
 
 class _Union:
@@ -187,6 +347,27 @@ class _Union:
         self.p[self.find(a)] = self.find(b)
 
 
+_TITLES = {"dr", "prof", "mr", "mrs", "ms", "shri", "smt", "sri", "er", "ca", "mx", "late"}
+
+
+def _who(name: str) -> frozenset:
+    """The words of a person's name, without titles and dots, to compare two spellings of it."""
+    return frozenset(w for w in re.findall(r"[a-z]+", name.casefold()) if w not in _TITLES and len(w) > 1)
+
+
+def _clash(a: set, b: set, names: bool) -> bool:
+    """True when both sides say who they are and nobody on one side can be the same as anybody on the other."""
+    if not a or not b:
+        return False
+    if not names:
+        return not (a & b)
+    return not any(x <= y or y <= x or len(x & y) >= 2 for x in a for y in b)
+
+
+def _cn(company: str) -> str:
+    return re.sub(r"\s+", " ", re.sub(r"\(.*?\)", "", company.casefold())).strip(" .,-")
+
+
 def _keys(r: dict, grain: str) -> list[str]:
     f = r["fields"]
     name, company = norm(f.get("name", "")), norm(f.get("company", ""))
@@ -196,8 +377,9 @@ def _keys(r: dict, grain: str) -> list[str]:
             keys.append("pli:" + _li_path(f["person_li"]))
         if f.get("email"):
             keys.append("em:" + f["email"].lower())
-        if len(_digits(f.get("phone", ""))) >= 8:
-            keys.append("ph:" + _digits(f["phone"]))
+        for ph in f.get("phone", "").split(";"):
+            if len(_digits(ph)) >= 8:
+                keys.append("ph:" + _digits(ph))
         if name and company:
             keys.append(f"np:{name}|{company}")
         elif not name and company:
@@ -211,11 +393,12 @@ def _keys(r: dict, grain: str) -> list[str]:
 
 
 def build_data(db: Session, project_id) -> dict:
-    rows, mapping, notes = _read_sources(db, project_id)
+    rows, mapping, notes, ignored = _read_sources(db, project_id, overrides_of(db, project_id))
     total_in = len(rows)
     seen, unique = set(), []
     for r in rows:  # a row that is an exact copy of an earlier one adds nothing
-        sig = hashlib.md5(repr(sorted((k, norm(v)) for k, v in {**r["fields"], **{"o:" + a: b for a, b in r["other"].items()}}.items())).encode()).hexdigest()
+        sig = hashlib.md5(repr((sorted((k, norm(v)) for k, v in {**r["fields"], **{"o:" + a: b for a, b in r["other"].items()}}.items()),
+                                [(e["n"], e["message"], e["date"], e["reply"]) for e in r["events"]])).encode()).hexdigest()
         if sig in seen:
             continue
         seen.add(sig)
@@ -224,7 +407,7 @@ def build_data(db: Session, project_id) -> dict:
     persons = sum(1 for r in unique if r["fields"].get("name"))
     companies = sum(1 for r in unique if r["fields"].get("company") and not r["fields"].get("name"))
     grain = "person" if persons and persons >= companies else "company"
-    usable, nokey = [], 0
+    usable, nokey, left_out = [], 0, []
     for r in unique:
         ks = _keys(r, grain)
         if ks:
@@ -232,33 +415,81 @@ def build_data(db: Session, project_id) -> dict:
             usable.append(r)
         else:
             nokey += 1
+            if len(left_out) < 30:
+                shown = [v for v in [*r["fields"].values(), *r["other"].values()] if v][:3]
+                left_out.append({"file": r["file"], "tab": r["tab"], "row": r["row"], "seen": shown})
     uf = _Union(len(usable))
+    names = [{_who(r["fields"]["name"])} if r["fields"].get("name") else set() for r in usable]
+    plis = [{_li_path(r["fields"]["person_li"])} if r["fields"].get("person_li") else set() for r in usable]
     first: dict[str, int] = {}
+    apart = 0
     for i, r in enumerate(usable):
         for k in r["keys"]:
-            if k in first:
-                uf.join(i, first[k])
-            else:
+            if k not in first:
                 first[k] = i
+                continue
+            ra, rb = uf.find(i), uf.find(first[k])
+            if ra == rb:
+                continue
+            if k[:3] in ("em:", "ph:") and (_clash(names[ra], names[rb], True) or _clash(plis[ra], plis[rb], False)):
+                apart += 1  # a shared phone or email (a switchboard, a shared inbox) does not make two different people one
+                continue
+            uf.join(ra, rb)
+            root = uf.find(ra)
+            other = rb if root == ra else ra
+            names[root] = names[ra] | names[rb]
+            plis[root] = plis[ra] | plis[rb]
     groups: dict[int, list[int]] = {}
     for i in range(len(usable)):
         groups.setdefault(uf.find(i), []).append(i)
+    attached_rows = 0
+    attach: dict[int, list[int]] = {}
+    if grain == "person":  # what is known about a company alone is added to each of its people
+        def ckeys(g):
+            out = set()
+            for i in g:
+                f = usable[i]["fields"]
+                if f.get("company"):
+                    out.add("n:" + _cn(f["company"]))
+                if f.get("company_li") and _li_path(f["company_li"]):
+                    out.add("l:" + _li_path(f["company_li"]))
+            return out
+
+        def about_a_person(g):
+            return any(usable[i]["fields"].get(k) for i in g for k in ("name", "person_li", "email", "phone"))
+
+        people = {root: g for root, g in groups.items() if about_a_person(g)}
+        by_company: dict[str, list[int]] = {}
+        for root, g in people.items():
+            for ck in ckeys(g):
+                by_company.setdefault(ck, []).append(root)
+        for root, g in list(groups.items()):
+            if root in people:
+                continue
+            targets = {t for ck in ckeys(g) for t in by_company.get(ck, [])}
+            if targets:
+                for t in targets:
+                    attach.setdefault(t, []).extend(g)
+                attached_rows += len(g)
+                del groups[root]
     std = [k for k, _ in PERSON + FIRM]
 
-    def filled(g):  # how many of the standard fields at least one row of the group knows
-        return sum(1 for k in std if any(usable[i]["fields"].get(k) for i in g))
+    def filled(root, g):  # how many of the standard fields at least one row of the group (or of its company) knows
+        rows_ = [usable[i] for i in g + attach.get(root, [])]
+        return sum(1 for k in std if any(m["fields"].get(k) for m in rows_))
 
-    merged = sorted(groups.values(), key=lambda g: (-filled(g), g[0]))  # the most complete people come first
-    top = max((filled(g) for g in merged), default=0) or 1
+    merged = sorted(groups.items(), key=lambda kv: (-filled(*kv), kv[1][0]))  # the most complete people come first
+    top = max((filled(*kv) for kv in merged), default=0) or 1
 
     def richness(r):
         return -(len(r["fields"]) + len(r["other"]))
 
     out_rows, messages, trace = [], {}, {}
     other_cols: dict[str, str] = {}
-    for n, g in enumerate(merged, 1):
+    for n, (root, g) in enumerate(merged, 1):
         pid = f"P{n:05d}"
-        members = sorted((usable[i] for i in g), key=richness)  # the most complete row first
+        own = sorted((usable[i] for i in g), key=richness)  # the most complete row first
+        members = own + [usable[i] for i in attach.get(root, [])]  # then what is known about the company alone
         merged_fields: dict[str, str] = {}
         for key in [k for k, _ in PERSON + FIRM]:
             vals = [m["fields"][key] for m in members if m["fields"].get(key)]
@@ -266,6 +497,8 @@ def build_data(db: Session, project_id) -> dict:
                 continue
             if grain == "company" and key in dict(PERSON):
                 merged_fields[key] = "; ".join(dict.fromkeys(vals))[:300]
+            elif key == "phone":
+                merged_fields[key] = contact(" ".join(vals))[1][:300] or vals[0]
             else:
                 merged_fields[key] = vals[0]
         other = {}
@@ -274,16 +507,26 @@ def build_data(db: Session, project_id) -> dict:
                 other.setdefault(norm(h), (h, v))
                 other_cols.setdefault(norm(h), h)
         msgs = []
-        for m in sorted((usable[i] for i in g), key=lambda r: (r["file"], r["tab"], r["row"])):
+        seen_ev = {}
+        for m in sorted(own, key=lambda r: (r["file"], r["tab"], r["row"])):
             f = m["fields"]
-            if f.get("message") or f.get("status") or f.get("msg_date"):
-                msgs.append({"date": f.get("msg_date", ""), "status": f.get("status", ""), "message": f.get("message", ""),
-                             "file": m["file"], "tab": m["tab"], "row": m["row"]})
-        msgs.sort(key=lambda x: (x["date"] == "", x["date"]))
+            if f.get("message") or f.get("status"):
+                msgs.append({"stage": "", "n": 0, "date": f.get("msg_date", ""), "status": f.get("status", ""),
+                             "message": f.get("message", ""), "reply": "", "note": "", "file": m["file"], "tab": m["tab"], "row": m["row"]})
+            for e in m["events"]:
+                sig = (e["n"], e["message"], e["date"], e["reply"])
+                if sig in seen_ev:  # the same step recorded again in another tab: one message, with its other place noted
+                    seen_ev[sig].setdefault("also", []).append(f"{m['tab']} #{m['row']}")
+                    continue
+                entry = {**e, "file": m["file"], "tab": m["tab"], "row": m["row"]}
+                seen_ev[sig] = entry
+                msgs.append(entry)
+        msgs.sort(key=lambda x: (0, x["n"], 0) if x["n"] else (1, x["date"] == "", x["date"]))  # the sequence first, then calls and meetings
         if msgs:
             messages[pid] = msgs
-        trace[pid] = [[m["file"], m["tab"], m["row"]] for m in sorted((usable[i] for i in g), key=lambda r: (r["file"], r["tab"], r["row"]))]
-        out_rows.append({"id": pid, "complete": round(100 * filled(g) / top), "fields": merged_fields, "other": other, "msgs": msgs, "trace": trace[pid]})
+        trace[pid] = [[m["file"], m["tab"], m["row"]] for m in sorted(members, key=lambda r: (r["file"], r["tab"], r["row"]))]
+        out_rows.append({"id": pid, "complete": round(100 * filled(root, g) / top), "fields": merged_fields, "other": other,
+                         "msgs": msgs, "trace": trace[pid]})
 
     present = lambda key: any(r["fields"].get(key) for r in out_rows)
     cols: list[dict] = [{"name": "ID", "group": ""}]
@@ -293,7 +536,7 @@ def build_data(db: Session, project_id) -> dict:
     cols += [{"name": LABEL[k], "group": "Firmographics"} for k in firm_keys]
     has_msgs = bool(messages)
     if has_msgs:
-        cols += [{"name": n, "group": "Messages"} for n in ("Messages", "Latest message", "Latest message date", "Latest status", "First message date")]
+        cols += [{"name": n, "group": "Messages"} for n in ("Messages", "Replies", "Latest message", "Latest message date", "Latest status", "First message date")]
     other_names = [h for k, h in other_cols.items() if any(k in r["other"] for r in out_rows)][:MAX_OTHER]
     cols += [{"name": h, "group": "Other"} for h in other_names]
     cols += [{"name": "Completeness %", "group": ""}, {"name": "Sources", "group": ""}]
@@ -303,8 +546,10 @@ def build_data(db: Session, project_id) -> dict:
         if has_msgs:
             m = r["msgs"]
             last = m[-1] if m else None
-            row += [str(len(m)) if m else "0", (last["message"][:200] if last else ""), (last["date"] if last else ""),
-                    (last["status"] if last else ""), (m[0]["date"] if m else "")]
+            dated = [x["date"] for x in m if x["date"]]
+            row += [str(len(m)) if m else "0", str(sum(1 for x in m if x["reply"] or x["status"] == "replied")),
+                    ((last["message"] or last["reply"])[:200] if last else ""), (dated[-1] if dated else ""),
+                    (last["status"] if last else ""), (dated[0] if dated else "")]
         row += [r["other"].get(norm(h), ("", ""))[1] for h in other_names]
         t = r["trace"]
         row.append(str(r["complete"]))
@@ -314,17 +559,22 @@ def build_data(db: Session, project_id) -> dict:
     for r in unique:
         sources[(r["file"], r["tab"])] = sources.get((r["file"], r["tab"]), 0) + 1
     stats = {"grain": grain, "rows_read": total_in, "exact_copies_removed": exact, "no_identity": nokey,
-             "prospects": len(table), "merged_rows": len(usable) - len(table), "messages": sum(len(v) for v in messages.values())}
+             "prospects": len(table), "merged_rows": len(usable) - len(groups) - attached_rows, "company_rows_attached": attached_rows,
+             "kept_apart": apart, "ignored_values": ignored, "messages": sum(len(v) for v in messages.values())}
     return {"columns": cols, "rows": table, "messages": messages, "trace": trace, "grain": grain,
             "report": {"mapping": mapping, "sources": [{"file": a, "tab": b, "rows": n} for (a, b), n in sources.items()],
-                       "stats": stats, "notes": notes}}
+                       "stats": stats, "notes": notes, "left_out": left_out}}
+
+
+def overrides_of(db: Session, project_id) -> dict[str, str]:
+    return {o.column_norm: o.field for o in db.scalars(select(MasterOverride).where(MasterOverride.project_id == project_id))}
 
 
 def signature(db: Session, project_id) -> str:
     files = db.execute(select(File.id, File.checksum, File.updated_at).where(
         File.project_id == project_id, File.file_type == "spreadsheet", File.status == "ready",
         File.deleted_at.is_(None), File.extraction_failed.is_(False)).order_by(File.id)).all()
-    return hashlib.sha256(repr([(str(i), c, u.isoformat()) for i, c, u in files]).encode()).hexdigest()
+    return hashlib.sha256(repr([[(str(i), c, u.isoformat()) for i, c, u in files], sorted(overrides_of(db, project_id).items())]).encode()).hexdigest()
 
 
 def build(db: Session, project_id) -> MasterSheet | None:
@@ -418,10 +668,11 @@ def workbook(m: MasterSheet) -> bytes:
     for r in m.rows:
         ws.append(r)
     ws = wb.create_sheet("Messages")
-    ws.append(["ID", "Date", "Status", "Message", "Source file", "Source tab", "Source row"])
+    ws.append(["ID", "Step", "Date", "Status", "Message", "Reply", "Note", "Source file", "Source tab", "Source row"])
     for pid, msgs in m.messages.items():
         for x in msgs:
-            ws.append([pid, x["date"], x["status"], x["message"], x["file"], x["tab"], x["row"]])
+            ws.append([pid, x.get("stage", ""), x["date"], x["status"], x["message"], x.get("reply", ""), x.get("note", ""),
+                       x["file"], x["tab"], x["row"]])
     ws = wb.create_sheet("Sources")
     ws.append(["ID", "Source file", "Source tab", "Source row"])
     for pid, rows in m.trace.items():

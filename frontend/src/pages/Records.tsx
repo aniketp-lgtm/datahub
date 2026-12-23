@@ -56,7 +56,7 @@ function FilterEditor({ col, value, onChange, onDone }: { col: Col; value: Filte
 const active = (f: Filter) => (f.op === "in" ? f.values.length > 0 : f.op === "range" ? f.min !== null || f.max !== null : f.op === "dates" ? f.after !== "" || f.before !== "" : f.text.trim() !== "");
 const describe = (f: Filter, c: Col) => (f.op === "in" ? `${c.name}: ${f.values.join(", ")}` : f.op === "range" ? `${c.name}: ${f.min ?? "…"} to ${f.max ?? "…"}` : f.op === "dates" ? `${c.name}: ${f.after || "…"} to ${f.before || "…"}` : `${c.name} contains “${f.text}”`);
 
-type Thread = { messages: { date: string; status: string; message: string; file: string; tab: string; row: number }[]; sources: [string, string, number][] };
+type Thread = { messages: { stage?: string; date: string; status: string; message: string; reply?: string; note?: string; also?: string[]; file: string; tab: string; row: number }[]; sources: [string, string, number][] };
 
 export default function Records() {
   const { projectId } = useParams();
@@ -253,8 +253,9 @@ export function RecordsPanel({ projectId, mode, onLoaded }: { projectId: string;
                   <strong>{thread.messages.length} {thread.messages.length === 1 ? "message" : "messages"}</strong>
                   {thread.messages.map((m, i) => (
                     <div key={i} className="card pad" style={{ padding: "8px 12px" }}>
-                      <div className="small">{[m.date || "no date", m.status, `${m.file} › ${m.tab} #${m.row}`].filter(Boolean).join(" · ")}</div>
-                      <div style={{ whiteSpace: "pre-wrap", wordBreak: "break-word" }}>{m.message || <span className="small">(no text)</span>}</div>
+                      <div className="small">{[m.stage, m.date || "no date", m.status, m.note && `connection: ${m.note}`, `${m.file} › ${m.tab} #${m.row}`, m.also?.length ? `also in ${m.also.join(", ")}` : ""].filter(Boolean).join(" · ")}</div>
+                      <div style={{ whiteSpace: "pre-wrap", wordBreak: "break-word" }}>{m.message || (m.reply ? "" : <span className="small">(no text)</span>)}</div>
+                      {m.reply && <div style={{ whiteSpace: "pre-wrap", wordBreak: "break-word", marginTop: 6, paddingLeft: 10, borderLeft: "3px solid var(--accent)" }}><span className="small">Reply</span><br />{m.reply}</div>}
                     </div>
                   ))}
                   <div className="small">Made from: {thread.sources.map((s) => `${s[0]} › ${s[1]} #${s[2]}`).join(" · ")}</div>

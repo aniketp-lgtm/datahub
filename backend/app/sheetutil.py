@@ -140,6 +140,10 @@ def classify_tabs(tabs: list[tuple[str, list[list]]]) -> tuple[dict[str, str], l
             why = "mostly long text, not a table of records"
         elif len(cells) >= 5 and sum(norm(c) in names for c in cells) / len(cells) >= 0.3:
             why = "lists the names of the other tabs (an index)"
+        heads = re.sub(r"\b(tab|sheet) names?\b", "", " ".join(norm(h) for h in rows[0]))
+        if not why and not (keys["li"] or keys["name"]) and not re.search(
+                r"\b(names?|e-?mail|phone|mobile|contact|company|linkedin|prospect|designation|title|institution|university)\b", heads):
+            why = "no companies, people or links in it (notes, an index or a description)"
         info[name] = {"rows": len(rows) - 1, "cols": sum(1 for f in fill if f >= 0.3), "keys": keys, "why": why,
                       "entities": entities}
     if not any(not i["why"] for i in info.values()):  # nothing looks like records: read everything

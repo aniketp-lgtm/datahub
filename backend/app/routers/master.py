@@ -1,6 +1,7 @@
 """The master sheet of each project: all its spreadsheets and tabs merged into one view-only table."""
 import uuid
 
+from pydantic import BaseModel, Field
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -10,7 +11,8 @@ from .. import master as lib
 from .. import permissions as perm
 from .. import records
 from ..db import get_db
-from ..models import File, MasterSheet, Project, User
+from ..models import File, MasterOverride, MasterSheet, Project, User, now
+from ..rows import norm
 from ..security import current_user, require_admin
 from .records import SearchIn
 
@@ -23,6 +25,16 @@ def _eligible(db: Session, project_id) -> int:
         File.deleted_at.is_(None), File.extraction_failed.is_(False))) or 0
 
 
+def _review(mapping: list[dict]) -> list[dict]:
+    """Columns DataHub is unsure about, one entry per column name, for the "needs a look" list."""
+    seen: dict[str, dict] = {}
+    for x in mapping:
+        if x.get("doubt") and not x.get("choice") and x["key"] not in seen:
+            seen[x["key"]] = {"column": x["column"], "key": x["key"], "file": x["file"], "tab": x["tab"], "field": x["field"],
+                              "why": x["doubt"], "samples": x.get("samples", [])}
+    return list(seen.values())
+
+
 def _meta(db: Session, m: MasterSheet | None, project: Project) -> dict:
     stale = (m is None or m.signature != lib.signature(db, project.id)) and _eligible(db, project.id) > 0
     if stale:
@@ -32,7 +44,9 @@ def _meta(db: Session, m: MasterSheet | None, project: Project) -> dict:
     stats = m.report.get("stats", {})
     return {"built": True, "stale": stale, "built_at": m.built_at, "grain": m.grain, "prospects": len(m.rows),
             "messages": stats.get("messages", 0), "note": m.note, "stats": stats, "sources": m.report.get("sources", []),
-            "mapping": m.report.get("mapping", []), "notes": m.report.get("notes", [])}
+            "mapping": m.report.get("mapping", []), "notes": m.report.get("notes", []),
+            "left_out": m.report.get("left_out", []), "fields": [{"key": k, "label": v} for k, v in lib.FIELDS],
+            "review": _review(m.report.get("mapping", []))}
 
 
 @router.get("/master/projects")
@@ -112,3 +126,33 @@ def download(project_id: uuid.UUID, user: User = Depends(require_admin), db: Ses
     name = "".join(c if c.isalnum() or c in " -_" else "_" for c in f"Master - {project.name}")[:80]
     return Response(lib.workbook(m), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                     headers={"Content-Disposition": f'attachment; filename="{name}.xlsx"'})
+
+
+class ColumnChoice(BaseModel):
+    column: str = Field(min_length=1, max_length=300)
+    field: str | None = Field(default=None, max_length=30)  # None = back to automatic
+
+
+@router.put("/projects/{project_id}/master/columns")
+def choose_column(project_id: uuid.UUID, body: ColumnChoice, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """A project manager says what a column means (every column with that header in the project). The master is rebuilt."""
+    project = perm.get_project(db, user, project_id, perm.PROJECT_MANAGER)
+    key = norm(body.column.strip())
+    if not body.column.strip() or not key:
+        raise HTTPException(400, "Choose a column")
+    allowed = {k for k, _ in lib.FIELDS} | {lib.KEEP, lib.LEAVE}
+    if body.field is not None and body.field not in allowed:
+        raise HTTPException(400, "That is not something a column can be merged into")
+    row = db.get(MasterOverride, (project.id, key))
+    if body.field is None:
+        if row is not None:
+            db.delete(row)
+    elif row is None:
+        db.add(MasterOverride(project_id=project.id, column_norm=key, field=body.field, set_by=user.id))
+    else:
+        row.field, row.set_by, row.set_at = body.field, user.id, now()
+    audit.log(db, user, "Master sheet column chosen", project_id=project.id,
+              detail=f"{body.column[:80]} → {body.field or 'automatic'}")
+    db.commit()
+    lib.build(db, project.id)
+    return _meta(db, db.get(MasterSheet, project.id), project)

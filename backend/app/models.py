@@ -299,6 +299,17 @@ class MasterSheet(Base):
     report = mapped_column(JSONB, default=dict, nullable=False)
 
 
+class MasterOverride(Base):
+    """A column meaning chosen by a person for the master sheet of one project (by header name). "other" keeps the
+    column under its own name, "skip" leaves it out."""
+    __tablename__ = "master_overrides"
+    project_id: Mapped[uuid.UUID] = fk("projects.id", primary_key=True, ondelete="CASCADE")
+    column_norm: Mapped[str] = mapped_column(String(300), primary_key=True)
+    field: Mapped[str] = mapped_column(String(30))
+    set_by: Mapped[uuid.UUID | None] = fk("users.id", nullable=True)
+    set_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
 class Notification(Base):
     __tablename__ = "notifications"
     id: Mapped[uuid.UUID] = pk()

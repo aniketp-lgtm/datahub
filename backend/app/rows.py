@@ -79,7 +79,8 @@ def _header_like(cells: list[str]) -> bool:
     if any(len(c) > 120 or _URL.search(c) or _EG.match(c) for c in filled):
         return False
     numbers = sum(1 for c in filled if re.fullmatch(r"[-+₹$€£]?[\d.,%\s]+", c))
-    return numbers / len(filled) < 0.5 and len({norm(c) for c in filled}) == len(filled)
+    # a few labels may repeat ("Sent Date" and "Response" for each step of a sequence), a row of repeats is data
+    return numbers / len(filled) < 0.5 and len({norm(c) for c in filled}) >= max(2, 0.5 * len(filled))
 
 
 def _example_row(rows: list[tuple[int, list[str]]]) -> int | None:
@@ -163,7 +164,10 @@ def _build(name: str, raw_rows) -> Sheet | None:
     groups: list[str] = []
     tpl = _template_row(rows)
     eg = _example_row(rows)
-    at = None if tpl is not None else _find_header(rows, eg)  # a header comes before the examples that explain it
+    early = _find_header(rows, eg)
+    if tpl is not None and early is not None and early < tpl:
+        tpl = None  # a header row comes first, so the row with commas below it is data, not a description of the columns
+    at = None if tpl is not None else early  # a header comes before the examples that explain it
     if tpl is not None:  # a row of "Field name, example, example" cells names the columns and is not a record
         headers = [(_lead(c) if "," in c else (c if len(c) <= 60 and not _URL.search(c) else "")) for c in rows[tpl][1]]
         headers += [""] * (width - len(headers))
@@ -205,6 +209,67 @@ def _build(name: str, raw_rows) -> Sheet | None:
     return Sheet(name, headers, [(n, c + [""] * (width - len(c))) for n, c in out], groups)
 
 
+def _col_index(letters: str) -> int:
+    n = 0
+    for ch in letters:
+        n = n * 26 + ord(ch) - 64
+    return n - 1
+
+
+def _links(data: bytes) -> dict[str, dict[int, dict[int, str]]]:
+    """The web address behind a cell that shows only a word ("LinkedIn", "Link 1"): sheet name -> row -> column -> address.
+    Read from the file's own link list; never fails the file."""
+    import posixpath
+    import zipfile
+    out: dict[str, dict[int, dict[int, str]]] = {}
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
+            def read(name):
+                info = z.getinfo(name)
+                if info.file_size > 200 * 1024 * 1024:
+                    raise ValueError("too large")
+                return z.read(name).decode("utf-8", "replace")
+
+            book, rels = read("xl/workbook.xml"), read("xl/_rels/workbook.xml.rels")
+            targets = {}
+            for tag in re.findall(r"<Relationship\b[^>]*>", rels):
+                i, t = re.search(r'\bId="([^"]+)"', tag), re.search(r'\bTarget="([^"]+)"', tag)
+                if i and t:
+                    targets[i[1]] = t[1]
+            for tag in re.findall(r"<sheet\b[^>]*>", book):
+                nm, rid = re.search(r'\bname="([^"]*)"', tag), re.search(r'\br:id="([^"]+)"', tag)
+                if not nm or not rid or rid[1] not in targets:
+                    continue
+                t = targets[rid[1]]
+                path = t.lstrip("/") if t.startswith("/") else posixpath.normpath("xl/" + t)
+                try:
+                    xml = read(path)
+                except KeyError:
+                    continue
+                if "<hyperlink " not in xml:
+                    continue
+                relname = posixpath.join(posixpath.dirname(path), "_rels", posixpath.basename(path) + ".rels")
+                try:
+                    srels = read(relname)
+                except KeyError:
+                    continue
+                urls = {}
+                for tag2 in re.findall(r"<Relationship\b[^>]*>", srels):
+                    i, t2 = re.search(r'\bId="([^"]+)"', tag2), re.search(r'\bTarget="([^"]+)"', tag2)
+                    if i and t2 and re.match(r"https?://", t2[1]):
+                        urls[i[1]] = t2[1].replace("&amp;", "&")
+                rows: dict[int, dict[int, str]] = {}
+                for tag3 in re.findall(r"<hyperlink\b[^>]*>", xml):
+                    ref, rid2 = re.search(r'\bref="([A-Z]+)(\d+)"', tag3), re.search(r'\br:id="([^"]+)"', tag3)
+                    if ref and rid2 and rid2[1] in urls:
+                        rows.setdefault(int(ref[2]), {})[_col_index(ref[1])] = urls[rid2[1]]
+                if rows:
+                    out[nm[1].replace("&amp;", "&")] = rows
+    except Exception:
+        return {}
+    return out
+
+
 def parse_sheets(filename: str, data: bytes) -> list[Sheet]:
     ext = filename.rsplit(".", 1)[-1].lower()
     sheets = []
@@ -216,9 +281,21 @@ def parse_sheets(filename: str, data: bytes) -> list[Sheet]:
     else:
         from openpyxl import load_workbook
         wb = load_workbook(io.BytesIO(data), read_only=True, data_only=True)
+        links = _links(data)
         budget = MAX_ROWS
+
+        def with_links(ws):
+            mine = links.get(ws.title, {})
+            for n, row in enumerate(ws.iter_rows(values_only=True), start=1):
+                if n in mine:  # a cell that shows only a word ("LinkedIn") holds the address behind it
+                    row = list(row)
+                    for c, url in mine[n].items():
+                        if c < len(row) and isinstance(row[c], str) and row[c].strip() and len(row[c].strip()) <= 30 and "://" not in row[c]:
+                            row[c] = url
+                yield n, row
+
         for ws in wb.worksheets:
-            s = _build(ws.title, enumerate(ws.iter_rows(values_only=True), start=1))
+            s = _build(ws.title, with_links(ws))
             if s:
                 s.rows = s.rows[:budget]
                 budget -= len(s.rows)

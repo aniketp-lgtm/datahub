@@ -5,6 +5,20 @@ import { Info, RecordsPanel } from "./Records";
 
 type Entry = { id: string; name: string; built: boolean; stale: boolean; spreadsheets: number; prospects: number; built_at: string | null; can_rebuild: boolean };
 
+type Fld = { key: string; label: string };
+
+/** What a column means: "Automatic" lets DataHub decide; the rest is the person's own choice for every column with that header. */
+function Picker({ value, fields, disabled, onPick }: { value: string; fields: Fld[]; disabled: boolean; onPick: (v: string | null) => void }) {
+  return (
+    <select aria-label="What this column means" value={value} disabled={disabled} onChange={(e) => onPick(e.target.value || null)}>
+      <option value="">Automatic</option>
+      {fields.map((f) => <option key={f.key} value={f.key}>{f.label}</option>)}
+      <option value="other">Keep under its own name</option>
+      <option value="skip">Leave out</option>
+    </select>
+  );
+}
+
 /** The master sheet of one project at a time: all its spreadsheets and tabs merged into one view-only table. */
 export default function MasterSheets() {
   const { toast, me } = useApp();
@@ -24,6 +38,13 @@ export default function MasterSheets() {
     const t = window.setTimeout(() => { list.reload(); setKey((k) => k + 1); }, 6000);
     return () => window.clearTimeout(t);
   }, [m?.stale, key]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  async function choose(column: string, field: string | null) {
+    setBusy(true);
+    try { await api(`/projects/${pid}/master/columns`, { method: "PUT", json: { column, field } }); list.reload(); setKey((k) => k + 1); toast("Saved. The master sheet is updated."); }
+    catch (e) { toast(e instanceof ApiError ? e.message : "Could not save"); }
+    finally { setBusy(false); }
+  }
 
   async function rebuild() {
     setBusy(true);
@@ -62,14 +83,37 @@ export default function MasterSheets() {
           </div>
           {m.note && <div className="error">{m.note}</div>}
           {m.built && m.stats && <div className="small">
-            Read {m.stats.rows_read.toLocaleString()} rows · {m.stats.exact_copies_removed.toLocaleString()} exact copies removed · {m.stats.merged_rows.toLocaleString()} rows merged into the same {m.grain === "company" ? "company" : "person"}
+            Read {m.stats.rows_read.toLocaleString()} rows · {m.stats.exact_copies_removed.toLocaleString()} exact copies removed · {m.stats.merged_rows.toLocaleString()} rows merged into the same {m.grain === "company" ? "company" : "person"}{m.stats.company_rows_attached > 0 && <> · company details added to its people from {m.stats.company_rows_attached.toLocaleString()} company rows</>}{m.stats.ignored_values > 0 && <> · {m.stats.ignored_values.toLocaleString()} values ignored (not a link, email or number where their column said so)</>}{m.stats.kept_apart > 0 && <> · {m.stats.kept_apart} shared numbers or emails did not merge different people</>}
             {m.stats.no_identity > 0 && <> · {m.stats.no_identity.toLocaleString()} rows left out (no name, email, phone or LinkedIn to tell them apart)</>}
             . People who only share a name are never merged.
           </div>}
+          {m.built && (m.review?.length > 0 || m.left_out?.length > 0 || m.stats?.no_identity > 0) && (
+            <details className="card pad" style={{ background: "var(--surface-2)" }} open={m.review?.length > 0}>
+              <summary><strong>Needs a look</strong> <span className="small">· {m.review?.length ?? 0} {m.review?.length === 1 ? "column" : "columns"} DataHub is unsure about · {m.stats?.no_identity ?? 0} rows left out</span></summary>
+              <div className="stack" style={{ gap: 10, marginTop: 10 }}>
+                {m.review?.map((r: any) => (
+                  <div key={r.key} className="row between" style={{ flexWrap: "wrap", gap: 8 }}>
+                    <div>
+                      <strong>{r.column}</strong> <span className="small">in {r.file} › {r.tab} · {r.field ? `read as ${r.field}` : "kept under its own name"} — {r.why}</span>
+                      <div className="small">For example: {r.samples.join(" · ") || "(empty)"}</div>
+                    </div>
+                    {cur?.can_rebuild ? <Picker value="" fields={m.fields} disabled={busy} onPick={(v) => v && choose(r.column, v)} /> : <span className="small">A project manager can fix this</span>}
+                  </div>
+                ))}
+                {m.stats?.no_identity > 0 && (
+                  <div>
+                    <strong>{m.stats.no_identity} {m.stats.no_identity === 1 ? "row was" : "rows were"} left out</strong>
+                    <div className="small">They have nothing to tell them apart (no name, company, email, phone or LinkedIn). If a column holds that, choose what it is above or in the list below.</div>
+                    <div className="small" style={{ marginTop: 4 }}>{m.left_out.slice(0, 8).map((x: any) => `${x.file} › ${x.tab} #${x.row}${x.seen.length ? ` (${x.seen.join(", ")})` : ""}`).join(" · ")}{m.left_out.length > 8 && " …"}</div>
+                  </div>
+                )}
+              </div>
+            </details>
+          )}
           {showMap && m.built && (
             <div className="scroll" style={{ maxHeight: 320 }}>
-              <table><thead><tr><th>File › tab</th><th>Column</th><th>Merged into</th><th>Group</th></tr></thead>
-                <tbody>{m.mapping.map((x: any, i: number) => <tr key={i}><td>{x.file} › {x.tab}</td><td>{x.column}{x.note && <div className="small">{x.note}</div>}</td><td>{x.field || <span className="small">{x.group === "Skipped" ? "left out" : "kept under its own name"}</span>}</td><td>{x.group}</td></tr>)}</tbody></table>
+              <table><thead><tr><th>File › tab</th><th>Column</th><th>Merged into</th><th>Group</th>{cur?.can_rebuild && <th>Change</th>}</tr></thead>
+                <tbody>{m.mapping.map((x: any, i: number) => <tr key={i}><td>{x.file} › {x.tab}</td><td>{x.column}{x.note && <div className="small">{x.note}</div>}</td><td>{x.field || <span className="small">{x.group === "Skipped" ? "left out" : "kept under its own name"}</span>}</td><td>{x.group}</td>{cur?.can_rebuild && <td>{x.column !== "(whole tab)" && <Picker value={x.choice} fields={m.fields} disabled={busy} onPick={(v) => choose(x.column, v)} />}</td>}</tr>)}</tbody></table>
             </div>
           )}
         </div>
