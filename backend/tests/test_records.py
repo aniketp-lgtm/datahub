@@ -1,0 +1,95 @@
+import io
+
+from tests.test_model import _real_like, _workbook
+
+
+def _upload(w, client, tabs=None, name="main.xlsx"):
+    return w.upload(client, name=name, content=_workbook(tabs or _real_like())).json()["id"]
+
+
+def _search(client, w, **body):
+    r = client.post(f"/api/projects/{w.p1}/records/search", json=body)
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def _cols(client, w):
+    d = client.get(f"/api/projects/{w.p1}/records").json()
+    return d, {c["name"]: c for c in d["columns"]}
+
+
+def test_the_main_tab_is_searched_and_described(w):
+    _upload(w, w.pm)
+    d, cols = _cols(w.pm, w)
+    assert d["tab"] == "Model Build" and d["total"] == 10 and set(d["others"]) >= {"Outreach", "Meetings"}
+    assert cols["Industry"]["kind"] == "choice" and cols["Industry"]["values"] == ["Food", "IT"]
+    assert cols["Revenue"]["kind"] == "number" and cols["Revenue"]["max"] == 90
+    assert cols["Company Name"]["kind"] == "text" and cols["Intent score"]["group"] == "Secondary"
+    assert cols["Industry"]["group"] == "Primary"
+
+
+def test_words_filters_and_sorting(w):
+    _upload(w, w.pm)
+    _, cols = _cols(w.pm, w)
+    ind, rev, name = cols["Industry"]["i"], cols["Revenue"]["i"], cols["Company Name"]["i"]
+    assert _search(w.pm, w, q="firm 3 signal 2")["total"] == 1
+    assert _search(w.pm, w, q="firm")["total"] == 10                           # every word must match, in any column
+    assert _search(w.pm, w, filters=[{"col": ind, "op": "in", "values": ["it"]}])["total"] == 5
+    r = _search(w.pm, w, filters=[{"col": rev, "op": "range", "min": 30, "max": 60}])
+    assert r["total"] == 4
+    r = _search(w.pm, w, sort={"col": rev, "dir": "desc"}, limit=3)
+    assert [x["cells"][rev] for x in r["rows"]] == ["90", "80", "70"]          # numbers sort as numbers, not as text
+    r = _search(w.pm, w, filters=[{"col": name, "op": "contains", "text": "firm 1"}], sort={"col": name, "dir": "asc"})
+    assert [x["cells"][name] for x in r["rows"]] == ["Firm 1", "Firm 10"]
+    r = _search(w.pm, w, offset=8, limit=5)
+    assert r["total"] == 10 and len(r["rows"]) == 2
+
+
+def test_empty_cells_sort_last(w):
+    rows = [["Company", "Score"]] + [[f"Co{i}", "" if i == 0 else i] for i in range(6)]
+    _upload(w, w.pm, [("Main", rows)])
+    _, cols = _cols(w.pm, w)
+    s = cols["Score"]["i"]
+    for direction in ("asc", "desc"):
+        r = _search(w.pm, w, sort={"col": s, "dir": direction})
+        assert r["rows"][-1]["cells"][0] == "Co0"
+
+
+def test_contact_details_are_masked_and_not_searchable_for_view_only_members(w):
+    tabs = [("Main", [["Company", "Contact email", "Mobile", "City"]] +
+                     [[f"Co{i}", f"person{i}@acme.com", f"+91 98765 4321{i}", "Pune"] for i in range(6)])]
+    _upload(w, w.pm, tabs)
+    _, cols = _cols(w.emp2, w)                       # emp2 may only view
+    e, m = cols["Contact email"]["i"], cols["Mobile"]["i"]
+    assert cols["Contact email"]["sensitive"] and cols["Mobile"]["sensitive"]
+    seen = _search(w.emp2, w)
+    assert seen["rows"][0]["cells"][e] == "p•••@acme.com" and "9876" not in seen["rows"][0]["cells"][m]
+    assert _search(w.emp2, w, q="person3@acme.com")["total"] == 0           # cannot be found through what is hidden
+    full = _search(w.emp, w)                          # emp may upload, so may see them
+    assert full["rows"][0]["cells"][e].startswith("person")
+    assert _search(w.emp, w, q="person3@acme.com")["total"] == 1
+
+
+def test_only_people_with_access_can_search(w):
+    _upload(w, w.pm)
+    assert w.outsider.get(f"/api/projects/{w.p1}/records").status_code == 404
+    assert w.outsider.post(f"/api/projects/{w.p1}/records/search", json={}).status_code == 404
+    assert w.emp2.get(f"/api/projects/{w.p1}/records").status_code == 200
+
+
+def test_a_project_with_no_spreadsheet_has_nothing_to_search(w):
+    d = w.pm.get(f"/api/projects/{w.p1}/records").json()
+    assert d["file"] is None and d["columns"] == [] and d["total"] == 0
+    assert _search(w.pm, w)["total"] == 0
+
+
+def test_the_search_follows_the_file_when_it_changes(w):
+    _upload(w, w.pm)
+    assert _search(w.pm, w)["total"] == 10
+    more = _real_like()
+    more[2] = (more[2][0], more[2][1] + [["Firm 99", "https://linkedin.com/company/firm-99", "IT", "Pune", 5, "s", 1]])
+    _upload(w, w.pm, more, name="second.xlsx")
+    d = w.pm.get(f"/api/projects/{w.p1}/records").json()
+    assert len(d["sources"]) == 2
+    big = next(s for s in d["sources"] if s["name"] == "second.xlsx")
+    assert w.pm.post(f"/api/projects/{w.p1}/records/search", json={"file_id": big["id"]}).json()["total"] == 11
