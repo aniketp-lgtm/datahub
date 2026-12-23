@@ -4,7 +4,7 @@ import uuid
 from pydantic import BaseModel, Field
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer
 
 from .. import audit
 from .. import master as lib
@@ -35,32 +35,51 @@ def _review(mapping: list[dict]) -> list[dict]:
     return list(seen.values())
 
 
-def _meta(db: Session, m: MasterSheet | None, project: Project) -> dict:
-    stale = (m is None or m.signature != lib.signature(db, project.id)) and _eligible(db, project.id) > 0
+# The big parts of a master are read only when needed: most requests (the project list, the first look, every search
+# after the first) need just its summary.
+HEAVY = (MasterSheet.rows, MasterSheet.messages, MasterSheet.trace, MasterSheet.company_columns, MasterSheet.company_rows,
+         MasterSheet.company_members)
+
+
+def _light(db: Session, project_id) -> MasterSheet | None:
+    return db.get(MasterSheet, project_id, options=[defer(c) for c in HEAVY])
+
+
+def _meta(db: Session, m: MasterSheet | None, project: Project, sig: str | None = None) -> dict:
+    stale = (m is None or m.signature != (sig or lib.signature(db, project.id))) and _eligible(db, project.id) > 0
     if stale:
-        lib.request(project.id)
+        lib.request(project.id, soft=True)
     if m is None:
         return {"built": False, "stale": stale}
     stats = m.report.get("stats", {})
-    return {"built": True, "stale": stale, "built_at": m.built_at, "grain": m.grain, "prospects": len(m.rows),
+    return {"built": True, "stale": stale, "built_at": m.built_at, "grain": m.grain, "prospects": m.report.get("stats", {}).get("prospects", 0),
             "messages": stats.get("messages", 0), "note": m.note, "stats": stats, "sources": m.report.get("sources", []),
             "mapping": m.report.get("mapping", []), "notes": m.report.get("notes", []),
-            "left_out": m.report.get("left_out", []), "companies": len(m.company_rows), "fields": [{"key": k, "label": v} for k, v in lib.FIELDS],
+            "left_out": m.report.get("left_out", []), "companies": stats.get("companies", 0), "fields": [{"key": k, "label": v} for k, v in lib.FIELDS],
             "review": _review(m.report.get("mapping", []))}
 
 
 @router.get("/master/projects")
 def projects(user: User = Depends(current_user), db: Session = Depends(get_db)):
     """The projects the person can see, for the dropdown, with whether their master sheet exists."""
+    ps = list(db.scalars(select(Project).where(Project.id.in_(perm.visible_project_ids(db, user))).order_by(Project.name)))
+    ids = [p.id for p in ps]
+    if not ids:
+        return []
+    sigs = lib.signatures(db, ids)
+    eligible = dict(db.execute(select(File.project_id, func.count()).where(*lib._ready(ids)).group_by(File.project_id)).all())
+    built = {r[0]: r for r in db.execute(select(MasterSheet.project_id, MasterSheet.built_at, MasterSheet.signature,
+                                                MasterSheet.report["stats"]["prospects"].astext).where(MasterSheet.project_id.in_(ids)))}
     out = []
-    for p in db.scalars(select(Project).where(Project.id.in_(perm.visible_project_ids(db, user))).order_by(Project.name)):
-        m = db.get(MasterSheet, p.id)
-        n = _eligible(db, p.id)
-        if m is None and n == 0:
+    for p in ps:
+        n, b = eligible.get(p.id, 0), built.get(p.id)
+        if b is None and n == 0:
             continue
-        meta = _meta(db, m, p)
-        out.append({"id": p.id, "name": p.name, "built": meta["built"], "stale": meta["stale"], "spreadsheets": n,
-                    "prospects": meta.get("prospects", 0), "built_at": meta.get("built_at"),
+        stale = (b is None or b.signature != sigs[p.id]) and n > 0
+        if stale:
+            lib.request(p.id, soft=True)
+        out.append({"id": p.id, "name": p.name, "built": b is not None, "stale": stale, "spreadsheets": n,
+                    "prospects": int(b[3] or 0) if b is not None else 0, "built_at": b.built_at if b is not None else None,
                     "can_rebuild": perm.level(db, user, p) >= perm.PROJECT_MANAGER})
     return out
 
@@ -69,7 +88,7 @@ def projects(user: User = Depends(current_user), db: Session = Depends(get_db)):
 def describe(project_id: uuid.UUID, view: str = Query(default="people", max_length=12), user: User = Depends(current_user),
              db: Session = Depends(get_db)):
     project = perm.get_project(db, user, project_id)
-    m = db.get(MasterSheet, project.id)
+    m = _light(db, project.id)
     reveal = perm.can_upload(db, user, project)
     meta = _meta(db, m, project)
     out = {"project": {"id": project.id, "name": project.name}, "can_reveal": reveal, "sources": [], "file": None, "tab": "Master",
@@ -86,7 +105,7 @@ def describe(project_id: uuid.UUID, view: str = Query(default="people", max_leng
 def search(project_id: uuid.UUID, body: SearchIn, view: str = Query(default="people", max_length=12),
            user: User = Depends(current_user), db: Session = Depends(get_db)):
     project = perm.get_project(db, user, project_id)
-    m = db.get(MasterSheet, project.id)
+    m = _light(db, project.id)
     if m is None:
         return {"total": 0, "rows": []}
     return records.search(lib.entry(m, view), body.q, [x.model_dump() for x in body.filters],

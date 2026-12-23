@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, ApiError, day } from "../api";
-import { useApp, useLoad } from "../ctx";
+import { Status, useApp, useLoad } from "../ctx";
 import { Info, RecordsPanel } from "./Records";
 
 type Entry = { id: string; name: string; built: boolean; stale: boolean; spreadsheets: number; prospects: number; built_at: string | null; can_rebuild: boolean };
@@ -54,7 +54,8 @@ export default function MasterSheets() {
     finally { setBusy(false); }
   }
 
-  if (list.loading) return <div className="card empty">Loading…</div>;
+  if (list.error && !list.data) return <div className="stack"><Status error={list.error} loading={false} /><div><button className="btn" onClick={list.reload}>Try again</button></div></div>;
+  if (list.loading && !list.data) return <Status error="" loading />;
   if (!list.data?.length) return <div className="card empty">No project you can see has a spreadsheet yet. When one is uploaded, its master sheet appears here.</div>;
   return (
     <div className="stack wide" style={{ gap: 14 }}>

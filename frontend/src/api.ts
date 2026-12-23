@@ -23,7 +23,20 @@ export async function api<T = any>(path: string, opts: { method?: string; json?:
     headers["Content-Type"] = "application/json";
     body = JSON.stringify(opts.json);
   } else if (opts.form) body = opts.form;
-  const res = await fetch("/api" + path, { method: opts.method ?? "GET", headers, body, credentials: "same-origin" });
+  // A request that gets no answer for a minute is given up, with a reason, instead of leaving the page loading for ever.
+  // (Uploads take longer, so they are not cut off.)
+  const ctl = new AbortController();
+  const timer = opts.form ? 0 : window.setTimeout(() => ctl.abort(), 60_000);
+  let res: Response;
+  try {
+    res = await fetch("/api" + path, { method: opts.method ?? "GET", headers, body, credentials: "same-origin", signal: ctl.signal });
+  } catch (e: any) {
+    throw new ApiError(0, e?.name === "AbortError"
+      ? "The server did not answer within a minute. On the free test setup it may be waking up or busy; wait a moment and try again."
+      : "Could not reach the server. Check your connection and try again.", null);
+  } finally {
+    if (timer) window.clearTimeout(timer);
+  }
   const data = await res.json().catch(() => null);
   if (!res.ok) {
     if (res.status === 401 && !path.startsWith("/auth/")) window.dispatchEvent(new Event("dh-logout"));

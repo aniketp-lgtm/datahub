@@ -8,6 +8,7 @@ import io
 import logging
 import re
 import threading
+import time
 import uuid
 
 from sqlalchemy import select, text
@@ -646,11 +647,29 @@ def overrides_of(db: Session, project_id) -> dict[str, str]:
     return {o.column_norm: o.field for o in db.scalars(select(MasterOverride).where(MasterOverride.project_id == project_id))}
 
 
+def _sig(files: list, overrides: dict[str, str]) -> str:
+    return hashlib.sha256(repr([[(str(i), c, u.isoformat()) for i, c, u in files], sorted(overrides.items())]).encode()).hexdigest()
+
+
+def _ready(project_ids):
+    return (File.project_id.in_(project_ids), File.file_type == "spreadsheet", File.status == "ready",
+            File.deleted_at.is_(None), File.extraction_failed.is_(False))
+
+
 def signature(db: Session, project_id) -> str:
-    files = db.execute(select(File.id, File.checksum, File.updated_at).where(
-        File.project_id == project_id, File.file_type == "spreadsheet", File.status == "ready",
-        File.deleted_at.is_(None), File.extraction_failed.is_(False)).order_by(File.id)).all()
-    return hashlib.sha256(repr([[(str(i), c, u.isoformat()) for i, c, u in files], sorted(overrides_of(db, project_id).items())]).encode()).hexdigest()
+    return signatures(db, [project_id])[project_id]
+
+
+def signatures(db: Session, project_ids: list) -> dict:
+    """What each project's spreadsheets (and the column choices) look like now, in two queries for any number of projects."""
+    files: dict = {p: [] for p in project_ids}
+    for pid, i, c, u in db.execute(select(File.project_id, File.id, File.checksum, File.updated_at).where(*_ready(project_ids))
+                                   .order_by(File.project_id, File.id)):
+        files[pid].append((i, c, u))
+    over: dict = {p: {} for p in project_ids}
+    for o in db.scalars(select(MasterOverride).where(MasterOverride.project_id.in_(project_ids))):
+        over[o.project_id][o.column_norm] = o.field
+    return {p: _sig(files[p], over[p]) for p in project_ids}
 
 
 def build(db: Session, project_id) -> MasterSheet | None:
@@ -686,12 +705,17 @@ _pending: set = set()
 _lock = threading.Lock()
 
 
-def request(project_id) -> None:
-    """Rebuilds the master a few seconds from now (changes that come close together are rebuilt once)."""
+_last: dict = {}
+
+
+def request(project_id, soft: bool = False) -> None:
+    """Rebuilds the master a few seconds from now (changes that come close together are rebuilt once). `soft`: a page noticed
+    the master is out of date; that is not retried within two minutes of the last try, so a failing build cannot keep the
+    small server busy."""
     if not get_settings().master_auto:
         return
     with _lock:
-        if project_id in _pending:
+        if project_id in _pending or (soft and time.monotonic() - _last.get(project_id, -1e9) < 120):
             return
         _pending.add(project_id)
     t = threading.Timer(4.0, _run, args=(project_id,))
@@ -703,6 +727,7 @@ def _run(project_id) -> None:
     from .db import SessionLocal
     with _lock:
         _pending.discard(project_id)
+        _last[project_id] = time.monotonic()
     try:
         with SessionLocal() as db:
             got = db.execute(text("select pg_try_advisory_lock(hashtext(:k))"), {"k": f"master:{project_id}"}).scalar()
@@ -723,7 +748,7 @@ _entries: dict = {}
 def entry(m: MasterSheet, view: str = "people") -> dict:
     """The master as a searchable table (the same shape the project search page uses). `view` "companies": one row per company."""
     from . import records
-    companies_view = view == "companies" and bool(m.company_rows)
+    companies_view = view == "companies" and (m.report or {}).get("stats", {}).get("companies", 0) > 0  # without reading the big columns
     key = (m.project_id, m.built_at.isoformat(), companies_view)
     if key not in _entries:
         if len(_entries) > 8:
