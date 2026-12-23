@@ -64,13 +64,15 @@ export default function Records() {
 }
 
 /** The searchable table. `mode` "master" shows the project's master sheet (merged, view-only) instead of one of its spreadsheets. */
-export function RecordsPanel({ projectId, mode, onLoaded }: { projectId: string; mode: "records" | "master"; onLoaded?: (d: Info) => void }) {
+export function RecordsPanel({ projectId, mode, view = "people", onLoaded }: { projectId: string; mode: "records" | "master"; view?: "people" | "companies"; onLoaded?: (d: Info) => void }) {
   const { toast } = useApp();
   const master = mode === "master";
   const base = `/projects/${projectId}/${master ? "master" : "records"}`;
   const [fileId, setFileId] = useState("");
-  const info = useLoad<Info>(() => api(`${base}${fileId ? `?file_id=${fileId}` : ""}`), [base, fileId]);
+  const vq = master ? `view=${view}` : "";
+  const info = useLoad<Info>(() => api(`${base}${fileId ? `?file_id=${fileId}` : vq ? `?${vq}` : ""}`), [base, fileId, vq]);
   const [thread, setThread] = useState<Thread | null>(null);
+  const [people, setPeople] = useState<{ id: string; name: string; title: string; messages: string; replies: string; status: string }[] | null>(null);
   const d = info.data;
   const [q, setQ] = useState("");
   const [sent, setSent] = useState("");
@@ -91,17 +93,22 @@ export function RecordsPanel({ projectId, mode, onLoaded }: { projectId: string;
     if (!d?.file) return;
     let live = true;
     setBusy(true);
-    api<Result>(`${base}/search`, { method: "POST", json: JSON.parse(body) })
+    api<Result>(`${base}/search${vq ? `?${vq}` : ""}`, { method: "POST", json: JSON.parse(body) })
       .then((r) => live && setRes(r)).catch((e) => toast(e.message)).finally(() => live && setBusy(false));
     return () => { live = false; };
-  }, [body, base]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [body, base, vq]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (shown) dlg.current?.showModal(); }, [shown]);
   useEffect(() => { if (info.data && onLoaded) onLoaded(info.data); }, [info.data]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     setThread(null);
+    setPeople(null);
     const id = master && shown && d?.columns[0]?.name === "ID" ? shown.cells[0] : "";
     if (!id) return;
     let live = true;
+    if (view === "companies") {
+      api<{ people: any[] }>(`${base}/people?company=${encodeURIComponent(id)}`).then((t) => live && setPeople(t.people)).catch(() => {});
+      return () => { live = false; };
+    }
     api<Thread>(`${base}/messages?prospect=${encodeURIComponent(id)}`).then((t) => live && setThread(t)).catch(() => {});
     return () => { live = false; };
   }, [shown]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -111,7 +118,9 @@ export function RecordsPanel({ projectId, mode, onLoaded }: { projectId: string;
   const filtered = new Set(filters.filter(active).map((f) => f.col));
   const pick = (g: string, n: number) => cols.filter((c) => c.group === g && c.filled > 0).slice(0, n);  // in the master the main columns are always shown, as long as something is in them
   const firstColumns = master
-    ? [...cols.filter((c) => c.name === "ID"), ...pick("Person", 3), ...pick("Firmographics", 3), ...cols.filter((c) => ["Messages", "Latest status", "Completeness %"].includes(c.name))]
+    ? view === "companies"
+      ? [...cols.filter((c) => c.name === "ID"), ...pick("Firmographics", 4), ...cols.filter((c) => c.group === "Outreach")]
+      : [...cols.filter((c) => c.name === "ID"), ...pick("Person", 3), ...pick("Firmographics", 3), ...cols.filter((c) => ["Messages", "Replies", "Latest status", "Completeness %"].includes(c.name))]
     : cols.filter((c) => !c.activity && c.filled >= 0.3).slice(0, 8);
   const visible = hidden ? cols.filter((c) => !hidden.has(c.i) || filtered.has(c.i)).slice(0, 200)
     : [...firstColumns, ...cols.filter((c) => c.activity && filtered.has(c.i))];  // an activity column you filter on is shown, to see why a row matched
@@ -243,11 +252,23 @@ export function RecordsPanel({ projectId, mode, onLoaded }: { projectId: string;
       <dialog ref={dlg} className="dlg" style={{ width: "min(560px, calc(100vw - 32px))" }} onClose={() => setShown(null)}>
         {shown && (
           <form method="dialog">
-            <div className="row between"><h2 style={{ margin: 0 }}>{master ? shown.cells[0] : `Row ${shown.row}`}</h2><button className="btn sm" value="close">Close</button></div>
+            <div className="row between"><h2 style={{ margin: 0 }}>{master ? (view === "companies" ? shown.cells[1] || shown.cells[0] : shown.cells[0]) : `Row ${shown.row}`}</h2><button className="btn sm" value="close">Close</button></div>
             <div className="scroll" style={{ maxHeight: "60vh" }}>
               <table><tbody>
                 {cols.filter((c) => shown.cells[c.i]).map((c) => <tr key={c.i}><th scope="row" style={{ width: "40%" }}>{c.name}{c.group && <div className="small">{c.group}</div>}</th><td style={{ wordBreak: "break-word" }}><Hl text={shown.cells[c.i]} words={wordsFor(c.i)} /></td></tr>)}
               </tbody></table>
+              {master && people && (
+                <div className="stack" style={{ gap: 6, marginTop: 14 }}>
+                  <strong>{people.length} {people.length === 1 ? "person" : "people"} at this company</strong>
+                  {people.length === 0 && <div className="small">Nobody is known here yet: only the company itself is in the spreadsheets.</div>}
+                  {people.map((p) => (
+                    <div key={p.id} className="card pad" style={{ padding: "8px 12px" }}>
+                      <div>{p.name || p.id}{p.title && <span className="small"> · {p.title}</span>}</div>
+                      <div className="small">{p.messages || 0} {Number(p.messages) === 1 ? "message" : "messages"} · {p.replies || 0} {Number(p.replies) === 1 ? "reply" : "replies"}{p.status && ` · ${p.status}`}</div>
+                    </div>
+                  ))}
+                </div>
+              )}
               {master && thread && (
                 <div className="stack" style={{ gap: 8, marginTop: 14 }}>
                   <strong>{thread.messages.length} {thread.messages.length === 1 ? "message" : "messages"}</strong>

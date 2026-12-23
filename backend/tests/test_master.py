@@ -119,7 +119,7 @@ def test_only_administrators_download_the_master(w):
     r = w.admin.get(f"/api/projects/{w.p1}/master/download")
     assert r.status_code == 200
     wb = load_workbook(io.BytesIO(r.content))
-    assert wb.sheetnames == ["Master", "Messages", "Sources", "Column mapping"]
+    assert wb.sheetnames == ["Master", "Companies", "Messages", "Sources", "Column mapping"]
     assert wb["Messages"].max_row == 1 + 5                                              # header + 5 distinct messages
     assert any(row[3].value == "Name" for row in wb["Column mapping"].iter_rows(min_row=2) if row[2].value == "Prospects")
 
@@ -377,3 +377,43 @@ def test_a_link_label_is_replaced_by_the_address_behind_it():
     buf = io.BytesIO()
     wb.save(buf)
     assert [r[1] for _, r in parse_sheets("l.xlsx", buf.getvalue())[0].rows] == [f"https://www.linkedin.com/company/firm-{i}" for i in range(3)]
+
+
+def companies_of(w, client=None):
+    r = (client or w.pm).get(f"/api/projects/{w.p1}/master?view=companies")
+    assert r.status_code == 200, r.text
+    d = r.json()
+    return d, {c["name"]: c for c in d["columns"]}
+
+
+def test_the_companies_view_shows_how_far_the_outreach_got(w):
+    w.upload(w.pm, name="seq.xlsx", content=seq_book())
+    build(w)
+    d, cols = companies_of(w)
+    assert d["view"] == "companies" and d["total"] == 3
+    r = w.pm.post(f"/api/projects/{w.p1}/master/search?view=companies", json={"limit": 100}).json()["rows"]
+    by = {x["cells"][cols["Company"]["i"]]: x["cells"] for x in r}
+    asha = by["Asha University"]
+    assert asha[cols["Contacts"]["i"]] == "3" and asha[cols["Contacted"]["i"]] == "3" and asha[cols["Replied"]["i"]] == "1"
+    assert asha[cols["Engagement"]["i"]] == "Replied" and asha[cols["Messages"]["i"]] == "4"
+    assert by["Lonely College"][cols["Engagement"]["i"]] == "No contacts yet" and by["Lonely College"][cols["Contacts"]["i"]] == "0"
+    assert "Asha Rao" in asha[cols["People"]["i"]]
+    assert [x["cells"][cols["Engagement"]["i"]] for x in r][0] == "Replied"              # the ones that replied come first
+    who = w.pm.get(f"/api/projects/{w.p1}/master/people?company={asha[0]}").json()["people"]
+    assert sorted(p["name"] for p in who) == ["Asha Rao", "Meera Iyer", "Vikram Shah"]
+    assert w.pm.get(f"/api/projects/{w.p1}/master/people?company=C99999").status_code == 404
+    assert w.outsider.get(f"/api/projects/{w.p1}/master/people?company={asha[0]}").status_code == 404
+
+
+def test_the_companies_view_is_one_row_per_company_even_with_two_spellings(w):
+    rows = [["Prospect Name", "Company", "LinkedIn Page URL", "Email"],
+            ["Asha Rao", "Asha Foods Pvt Ltd", "https://www.linkedin.com/company/asha-foods", "asha@example.com"],
+            ["Vikram Shah", "Asha Foods Pvt Ltd (AFPL)", "https://www.linkedin.com/company/asha-foods/", "vikram@example.com"],
+            ["Meera Iyer", "Asha Foods Pvt Ltd", "", "meera@example.com"],
+            ["Rohan Das", "Das Logistics", "", "rohan@example.com"]]
+    w.upload(w.pm, name="a.xlsx", content=_workbook([("List", rows)]))
+    build(w)
+    d, cols = companies_of(w)
+    assert d["total"] == 2
+    r = w.pm.post(f"/api/projects/{w.p1}/master/search?view=companies", json={"q": "asha foods"}).json()["rows"]
+    assert r[0]["cells"][cols["Contacts"]["i"]] == "3"

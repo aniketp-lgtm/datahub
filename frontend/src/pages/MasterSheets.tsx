@@ -28,6 +28,7 @@ export default function MasterSheets() {
   const [info, setInfo] = useState<Info | null>(null);
   const [key, setKey] = useState(0);
   const [showMap, setShowMap] = useState(false);
+  const [view, setView] = useState<"people" | "companies">("people");
   useEffect(() => { if (!pid && list.data?.length) setPid(list.data[0].id); }, [list.data, pid]);
   const cur = list.data?.find((e) => e.id === pid);
   const m = info?.master;
@@ -61,7 +62,7 @@ export default function MasterSheets() {
         <div>
           <div className="sub" style={{ margin: 0 }}>Every spreadsheet and tab of a project, merged into one table. Repeated people are combined, and every message is kept. The original spreadsheets are not changed.</div>
         </div>
-        <select aria-label="Project" value={pid} onChange={(e) => { setPid(e.target.value); setInfo(null); }}>
+        <select aria-label="Project" value={pid} onChange={(e) => { setPid(e.target.value); setInfo(null); setView("people"); }}>
           {list.data.map((e) => <option key={e.id} value={e.id}>{e.name}{e.built ? ` (${e.prospects.toLocaleString()})` : " (building…)"}</option>)}
         </select>
       </div>
@@ -119,7 +120,14 @@ export default function MasterSheets() {
         </div>
       )}
 
-      {pid && <RecordsPanel key={`${pid}-${key}-${m?.built_at ?? ""}`} projectId={pid} mode="master" onLoaded={setInfo} />}
+      {m?.built && m.companies > 0 && (
+        <div className="seg" style={{ alignSelf: "flex-start" }}>
+          <button className={view === "people" ? "on" : ""} onClick={() => setView("people")}>People ({m.prospects.toLocaleString()})</button>
+          <button className={view === "companies" ? "on" : ""} onClick={() => setView("companies")}>Companies ({m.companies.toLocaleString()})</button>
+        </div>
+      )}
+
+      {pid && <RecordsPanel key={`${pid}-${key}-${m?.built_at ?? ""}-${view}`} projectId={pid} mode="master" view={view} onLoaded={setInfo} />}
     </div>
   );
 }

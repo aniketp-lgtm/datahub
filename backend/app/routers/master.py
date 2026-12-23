@@ -45,7 +45,7 @@ def _meta(db: Session, m: MasterSheet | None, project: Project) -> dict:
     return {"built": True, "stale": stale, "built_at": m.built_at, "grain": m.grain, "prospects": len(m.rows),
             "messages": stats.get("messages", 0), "note": m.note, "stats": stats, "sources": m.report.get("sources", []),
             "mapping": m.report.get("mapping", []), "notes": m.report.get("notes", []),
-            "left_out": m.report.get("left_out", []), "fields": [{"key": k, "label": v} for k, v in lib.FIELDS],
+            "left_out": m.report.get("left_out", []), "companies": len(m.company_rows), "fields": [{"key": k, "label": v} for k, v in lib.FIELDS],
             "review": _review(m.report.get("mapping", []))}
 
 
@@ -66,7 +66,8 @@ def projects(user: User = Depends(current_user), db: Session = Depends(get_db)):
 
 
 @router.get("/projects/{project_id}/master")
-def describe(project_id: uuid.UUID, user: User = Depends(current_user), db: Session = Depends(get_db)):
+def describe(project_id: uuid.UUID, view: str = Query(default="people", max_length=12), user: User = Depends(current_user),
+             db: Session = Depends(get_db)):
     project = perm.get_project(db, user, project_id)
     m = db.get(MasterSheet, project.id)
     reveal = perm.can_upload(db, user, project)
@@ -75,18 +76,20 @@ def describe(project_id: uuid.UUID, user: User = Depends(current_user), db: Sess
            "others": [], "activity": [], "columns": [], "total": 0, "problems": [], "master": meta,
            "can_rebuild": perm.level(db, user, project) >= perm.PROJECT_MANAGER, "is_admin": user.system_role == "admin"}
     if m is not None:
-        e = lib.entry(m)
-        out.update(file={"id": project.id, "name": f"Master sheet · {project.name}"}, columns=e["columns"], total=len(m.rows))
+        e = lib.entry(m, view)
+        out.update(file={"id": project.id, "name": f"Master sheet · {project.name}"}, columns=e["columns"],
+                   total=len(e["sheet"].rows), view="companies" if e["tab"] == "Companies" else "people")
     return out
 
 
 @router.post("/projects/{project_id}/master/search")
-def search(project_id: uuid.UUID, body: SearchIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+def search(project_id: uuid.UUID, body: SearchIn, view: str = Query(default="people", max_length=12),
+           user: User = Depends(current_user), db: Session = Depends(get_db)):
     project = perm.get_project(db, user, project_id)
     m = db.get(MasterSheet, project.id)
     if m is None:
         return {"total": 0, "rows": []}
-    return records.search(lib.entry(m), body.q, [x.model_dump() for x in body.filters],
+    return records.search(lib.entry(m, view), body.q, [x.model_dump() for x in body.filters],
                           body.sort.model_dump() if body.sort else None, body.offset, body.limit,
                           perm.can_upload(db, user, project))
 
@@ -100,6 +103,27 @@ def messages(project_id: uuid.UUID, prospect: str = Query(max_length=20), user: 
     if m is None or prospect not in m.trace:
         raise HTTPException(404, "Not found")
     return {"messages": m.messages.get(prospect, []), "sources": m.trace[prospect]}
+
+
+@router.get("/projects/{project_id}/master/people")
+def people(project_id: uuid.UUID, company: str = Query(max_length=20), user: User = Depends(current_user),
+           db: Session = Depends(get_db)):
+    """The people DataHub knows at one company of the companies view, with how far the outreach to each got."""
+    project = perm.get_project(db, user, project_id)
+    m = db.get(MasterSheet, project.id)
+    if m is None or company not in m.company_members:
+        raise HTTPException(404, "Not found")
+    ix = {c["name"]: i for i, c in enumerate(m.columns)}
+    by_id = {r[0]: r for r in m.rows}
+    out = []
+    for pid in m.company_members[company]:
+        r = by_id.get(pid)
+        if r is None:
+            continue
+        get = lambda n: r[ix[n]] if n in ix else ""
+        out.append({"id": pid, "name": get("Name"), "title": get("Job title"), "messages": get("Messages"),
+                    "replies": get("Replies"), "status": get("Latest status")})
+    return {"people": out}
 
 
 @router.post("/projects/{project_id}/master/rebuild")

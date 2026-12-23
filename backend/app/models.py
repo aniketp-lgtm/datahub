@@ -297,6 +297,9 @@ class MasterSheet(Base):
     messages = mapped_column(JSONB, default=dict, nullable=False)
     trace = mapped_column(JSONB, default=dict, nullable=False)
     report = mapped_column(JSONB, default=dict, nullable=False)
+    company_columns = mapped_column(JSONB, default=list, nullable=False, server_default=text("'[]'::jsonb"))
+    company_rows = mapped_column(JSONB, default=list, nullable=False, server_default=text("'[]'::jsonb"))
+    company_members = mapped_column(JSONB, default=dict, nullable=False, server_default=text("'{}'::jsonb"))
 
 
 class MasterOverride(Base):

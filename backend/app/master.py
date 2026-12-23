@@ -561,9 +561,85 @@ def build_data(db: Session, project_id) -> dict:
     stats = {"grain": grain, "rows_read": total_in, "exact_copies_removed": exact, "no_identity": nokey,
              "prospects": len(table), "merged_rows": len(usable) - len(groups) - attached_rows, "company_rows_attached": attached_rows,
              "kept_apart": apart, "ignored_values": ignored, "messages": sum(len(v) for v in messages.values())}
+    c_cols, c_rows, c_members = company_view(out_rows, other_names) if grain == "person" else ([], [], {})
+    stats["companies"] = len(c_rows)
     return {"columns": cols, "rows": table, "messages": messages, "trace": trace, "grain": grain,
+            "company_columns": c_cols, "company_rows": c_rows, "company_members": c_members,
             "report": {"mapping": mapping, "sources": [{"file": a, "tab": b, "rows": n} for (a, b), n in sources.items()],
                        "stats": stats, "notes": notes, "left_out": left_out}}
+
+
+ENGAGEMENT = ["Replied", "Messaged, no reply", "Not messaged", "No contacts yet"]
+
+
+def company_view(out_rows: list[dict], other_names: list[str]) -> tuple[list[dict], list[list[str]], dict[str, list[str]]]:
+    """The same data one row per company: its details, how many people DataHub knows there and how far the outreach got."""
+    by: dict[str, list[dict]] = {}
+    uf_keys: dict[str, int] = {}
+    parent: list[int] = []
+
+    def find(x):
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    comp_rows = []
+    for r in out_rows:
+        f = r["fields"]
+        ks = []
+        if f.get("company_li") and _li_path(f["company_li"]):
+            ks.append("l:" + _li_path(f["company_li"]))
+        if f.get("company") and _cn(f["company"]):
+            ks.append("n:" + _cn(f["company"]))
+        if not ks:
+            continue
+        i = len(parent)
+        parent.append(i)
+        comp_rows.append((r, ks))
+        for k in ks:
+            if k in uf_keys:
+                parent[find(i)] = find(uf_keys[k])
+            else:
+                uf_keys[k] = i
+    groups: dict[int, list[dict]] = {}
+    for i, (r, _) in enumerate(comp_rows):
+        groups.setdefault(find(i), []).append(r)
+    firm_keys = [k for k, _ in FIRM if any(r["fields"].get(k) for r in out_rows)]
+    built = []
+    for members in groups.values():
+        f = {}
+        for k in firm_keys:
+            vals = [m["fields"][k] for m in members if m["fields"].get(k)]
+            if vals:
+                f[k] = vals[0]
+        people = [m for m in members if m["fields"].get("name") or m["fields"].get("person_li") or m["fields"].get("email")]
+        contacted = [m for m in people if m["msgs"]]
+        replied = [m for m in people if any(x["reply"] or x["status"] == "replied" for x in m["msgs"])]
+        state = ENGAGEMENT[0] if replied else ENGAGEMENT[1] if contacted else ENGAGEMENT[2] if people else ENGAGEMENT[3]
+        other = {}
+        for m in members:
+            for k, (h, v) in m["other"].items():
+                other.setdefault(k, v)
+        names = [m["fields"].get("name") or m["fields"].get("person_li", "") for m in people]
+        built.append({"f": f, "other": other, "people": people, "contacted": len(contacted), "replied": len(replied), "state": state,
+                      "messages": sum(len(m["msgs"]) for m in people), "names": names})
+    built.sort(key=lambda b: (ENGAGEMENT.index(b["state"]), -len(b["people"]), norm(b["f"].get("company", ""))))
+    cols = [{"name": "ID", "group": ""}] + [{"name": LABEL[k], "group": "Firmographics"} for k in firm_keys]
+    cols += [{"name": n, "group": "Outreach"} for n in ("Engagement", "Contacts", "Contacted", "Replied", "Messages")]
+    cols += [{"name": "People", "group": "Person"}]
+    o_names = [h for h in other_names if any(norm(h) in b["other"] for b in built)]
+    cols += [{"name": h, "group": "Other"} for h in o_names]
+    table, members_of = [], {}
+    for n, b in enumerate(built, 1):
+        cid = f"C{n:05d}"
+        row = [cid] + [b["f"].get(k, "") for k in firm_keys]
+        row += [b["state"], str(len(b["people"])), str(b["contacted"]), str(b["replied"]), str(b["messages"])]
+        row += ["; ".join(b["names"][:6]) + (f" (+{len(b['names']) - 6} more)" if len(b["names"]) > 6 else "")]
+        row += [b["other"].get(norm(h), "") for h in o_names]
+        table.append(row)
+        members_of[cid] = [p["id"] for p in b["people"]]
+    return cols, table, members_of
 
 
 def overrides_of(db: Session, project_id) -> dict[str, str]:
@@ -598,6 +674,7 @@ def build(db: Session, project_id) -> MasterSheet | None:
     m.built_at, m.signature, m.status, m.note = now(), sig, "ready", "; ".join(notes)[:300]
     m.grain, m.columns, m.rows, m.messages, m.trace, m.report = (data["grain"], data["columns"], data["rows"], data["messages"],
                                                                data["trace"], data["report"])
+    m.company_columns, m.company_rows, m.company_members = data["company_columns"], data["company_rows"], data["company_members"]
     db.add(m)
     db.commit()
     _entries.clear()
@@ -643,17 +720,19 @@ def _run(project_id) -> None:
 _entries: dict = {}
 
 
-def entry(m: MasterSheet) -> dict:
-    """The master as a searchable table (the same shape the project search page uses)."""
+def entry(m: MasterSheet, view: str = "people") -> dict:
+    """The master as a searchable table (the same shape the project search page uses). `view` "companies": one row per company."""
     from . import records
-    key = (m.project_id, m.built_at.isoformat())
+    companies_view = view == "companies" and bool(m.company_rows)
+    key = (m.project_id, m.built_at.isoformat(), companies_view)
     if key not in _entries:
-        _entries.clear()
-        names = [c["name"] for c in m.columns]
-        groups = [c["group"] for c in m.columns]
-        sheet = Sheet("Master", names, [(i + 1, [c if c is not None else "" for c in r]) for i, r in enumerate(m.rows)], groups)
+        if len(_entries) > 8:
+            _entries.clear()
+        cols, rows = (m.company_columns, m.company_rows) if companies_view else (m.columns, m.rows)
+        sheet = Sheet("Companies" if companies_view else "Master", [c["name"] for c in cols],
+                      [(i + 1, [c if c is not None else "" for c in r]) for i, r in enumerate(rows)], [c["group"] for c in cols])
         columns = records._describe(sheet)
-        _entries[key] = {"sheet": sheet, "tab": "Master", "others": [], "columns": columns, "activity": [], "virtual": {},
+        _entries[key] = {"sheet": sheet, "tab": sheet.name, "others": [], "columns": columns, "activity": [], "virtual": {},
                          "nums": {c["i"]: [cm._number(cells[c["i"]]) if cells[c["i"]] else None for _, cells in sheet.rows]
                                   for c in columns if c["kind"] == "number"}}
     return _entries[key]
@@ -667,6 +746,12 @@ def workbook(m: MasterSheet) -> bytes:
     ws.append([c["name"] for c in m.columns])
     for r in m.rows:
         ws.append(r)
+    if m.company_rows:
+        ws = wb.create_sheet("Companies")
+        ws.append([c["group"] for c in m.company_columns])
+        ws.append([c["name"] for c in m.company_columns])
+        for r in m.company_rows:
+            ws.append(r)
     ws = wb.create_sheet("Messages")
     ws.append(["ID", "Step", "Date", "Status", "Message", "Reply", "Note", "Source file", "Source tab", "Source row"])
     for pid, msgs in m.messages.items():
