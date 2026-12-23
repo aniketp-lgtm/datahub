@@ -174,3 +174,25 @@ def test_a_file_gone_from_temporary_storage_gives_a_message_not_an_error(w):
     assert d["file"]["name"] == "second.csv" and "no longer in storage" in " ".join(d["problems"])   # falls back to a file that is there
     only = w.pm.get(f"/api/projects/{w.p1}/records?file_id={fid}").json()
     assert only["file"] is None and "upload it again" in only["problems"][0]
+
+
+def test_columns_without_a_header_are_named_after_what_they_hold(w):
+    rows = [["Company", "Region", "", "", ""]] + [[f"Co{i}", f"https://www.linkedin.com/company/co{i}", f"p{i}@acme.com",
+                                           f"+91 98765 4321{i}", "2026-01-0" + str(i + 1)] for i in range(6)]
+    _upload(w, w.pm, [("Main", rows)])
+    d, cols = _cols(w.pm, w)
+    assert [c["name"] for c in d["columns"]] == ["Company", "Region", "Email", "Phone", "Date"]
+    rows = [["Company", "Region", ""]] + [[f"Co{i}", "Pune", "Pune" if i % 2 else "Goa"] for i in range(6)]
+    _upload(w, w.pm, [("Main", rows)], name="two.xlsx")
+    fid = next(s["id"] for s in w.pm.get(f"/api/projects/{w.p1}/records").json()["sources"] if s["name"] == "two.xlsx")
+    names = [c["name"] for c in w.pm.get(f"/api/projects/{w.p1}/records?file_id={fid}").json()["columns"]]
+    assert names[0] == "Company" and len(set(names)) == 3 and all("column" not in n.lower() for n in names)
+
+
+def test_each_row_says_which_columns_the_searched_words_were_found_in(w):
+    _upload(w, w.pm)
+    _, cols = _cols(w.pm, w)
+    r = _search(w.pm, w, q="food pune")
+    assert r["total"] == 5
+    assert set(r["rows"][0]["hits"]) == {cols["Industry"]["i"], cols["City"]["i"]}
+    assert _search(w.pm, w)["rows"][0]["hits"] == []

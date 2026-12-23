@@ -9,9 +9,17 @@ type Info = {
   file: { id: string; name: string } | null; tab: string; others: string[]; activity: { tab: string; rows: number; linked: number; note: string }[]; columns: Col[]; total: number; problems: string[];
 };
 type Filter = { col: number; op: "in" | "range" | "contains" | "dates"; values: string[]; min: number | null; max: number | null; text: string; after: string; before: string };
-type Row = { row: number; cells: string[] };
+type Row = { row: number; cells: string[]; hits: number[] };
 type Result = { total: number; rows: Row[] };
 const PAGE = 50;
+const escapeRe = (t: string) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** Shows a cell with the searched words marked. */
+function Hl({ text, words }: { text: string; words: string[] }) {
+  if (!text || words.length === 0) return <>{text}</>;
+  const parts = text.split(new RegExp(`(${words.map(escapeRe).join("|")})`, "ig"));
+  return <>{parts.map((p, i) => (i % 2 ? <mark key={i}>{p}</mark> : p))}</>;
+}
 
 function FilterEditor({ col, value, onChange, onDone }: { col: Col; value: Filter; onChange: (f: Filter) => void; onDone: () => void }) {
   return (
@@ -91,6 +99,8 @@ export default function Records() {
     if (!filters.some((x) => x.col === i)) setFilter({ col: i, op: c.kind === "choice" ? "in" : c.kind === "number" ? "range" : c.kind === "date" ? "dates" : "contains", values: [], min: null, max: null, text: "", after: "", before: "" });
     setOpen(i);
   };
+  const words = sent.split(/\s+/).filter(Boolean);
+  const wordsFor = (i: number) => { const f = filters.find((x) => x.col === i && x.op === "contains" && x.text.trim()); return f ? [...words, f.text.trim()] : words; };
   const total = res?.total ?? 0;
   const pages = Math.max(1, Math.ceil(total / PAGE));
   const sortBy = (i: number) => { setSort((s) => (s?.col === i ? (s.dir === "asc" ? { col: i, dir: "desc" } : null) : { col: i, dir: "asc" })); setPage(0); };
@@ -189,7 +199,15 @@ export default function Records() {
                 {(res?.rows ?? []).map((r) => (
                   <tr key={r.row} onClick={() => setShown(r)} style={{ cursor: "pointer" }}>
                     <td className="small num">{r.row}</td>
-                    {visible.map((c) => <td key={c.i} style={{ maxWidth: 280, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={r.cells[c.i]}>{r.cells[c.i] || <span className="small">—</span>}</td>)}
+                    {visible.map((c, n) => {
+                      const elsewhere = n === 0 ? r.hits.filter((h) => !visible.some((v) => v.i === h)) : [];
+                      return (
+                        <td key={c.i} style={{ maxWidth: 280, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={r.cells[c.i]}>
+                          {r.cells[c.i] ? <Hl text={r.cells[c.i]} words={wordsFor(c.i)} /> : <span className="small">—</span>}
+                          {elsewhere.length > 0 && <div className="small">also found in: {elsewhere.map((h) => byIndex(h).name).join(", ")}</div>}
+                        </td>
+                      );
+                    })}
                   </tr>
                 ))}
                 {res && res.rows.length === 0 && <tr><td colSpan={visible.length + 1} className="empty">No record matches. Try fewer words or remove a filter.</td></tr>}
@@ -205,7 +223,7 @@ export default function Records() {
             <div className="row between"><h2 style={{ margin: 0 }}>Row {shown.row}</h2><button className="btn sm" value="close">Close</button></div>
             <div className="scroll" style={{ maxHeight: "60vh" }}>
               <table><tbody>
-                {cols.filter((c) => shown.cells[c.i]).map((c) => <tr key={c.i}><th scope="row" style={{ width: "40%" }}>{c.name}{c.group && <div className="small">{c.group}</div>}</th><td style={{ wordBreak: "break-word" }}>{shown.cells[c.i]}</td></tr>)}
+                {cols.filter((c) => shown.cells[c.i]).map((c) => <tr key={c.i}><th scope="row" style={{ width: "40%" }}>{c.name}{c.group && <div className="small">{c.group}</div>}</th><td style={{ wordBreak: "break-word" }}><Hl text={shown.cells[c.i]} words={wordsFor(c.i)} /></td></tr>)}
               </tbody></table>
             </div>
           </form>

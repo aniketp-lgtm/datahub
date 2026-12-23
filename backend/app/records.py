@@ -36,9 +36,53 @@ def _kind(values: list[str], name: str) -> str:
     return "text"
 
 
+_GENERIC = re.compile(r"^column \d+$", re.I)
+_PHONE = re.compile(r"^\+?[\d][\d\s().-]{6,}$")
+
+
+def _guess_name(values: list[str]) -> str:
+    """A name for a column that has no header, from what is in it."""
+    if not values:
+        return "Empty column"
+    share = lambda test: sum(1 for v in values if test(v)) / len(values)
+    if share(lambda v: bool(_EMAIL.match(v))) >= 0.6:
+        return "Email"
+    if share(lambda v: "linkedin.com" in v.lower()) >= 0.6:
+        return "LinkedIn URL"
+    if share(lambda v: bool(re.match(r"^(https?://|www\.)", v, re.I))) >= 0.6:
+        return "Website"
+    if len(values) >= 3 and share(lambda v: parse_date(v) is not None) >= 0.8:
+        return "Date"
+    if share(lambda v: bool(_PHONE.match(v))) >= 0.6:
+        return "Phone"
+    if len(values) >= 3 and all(cm._number(v) is not None for v in values):
+        return "Number"
+    if sum(len(v) for v in values) / len(values) > 80:
+        return "Notes"
+    return f"Unnamed (e.g. {values[0][:18]})"
+
+
+def display_names(sheet: Sheet) -> list[str]:
+    """The headers as the person sees them: a column the sheet left unnamed ('column 7') is named after what it holds."""
+    used = {norm(h) for h in sheet.headers if not _GENERIC.match(h.strip())}
+    out = []
+    for i, h in enumerate(sheet.headers):
+        if not _GENERIC.match(h.strip()):
+            out.append(h)
+            continue
+        base = _guess_name([c[i] for _, c in sheet.rows[:300] if c[i]])
+        name, n = base, 2
+        while norm(name) in used:
+            name, n = f"{base} ({n})", n + 1
+        used.add(norm(name))
+        out.append(name)
+    return out
+
+
 def _describe(sheet: Sheet) -> list[dict]:
     out = []
-    for i, name in enumerate(sheet.headers):
+    names = display_names(sheet)
+    for i, name in enumerate(names):
         values = [c[i] for _, c in sheet.rows if c[i]]
         n = norm(name)
         sensitive = bool(_EMAIL_COL.search(n) or _PHONE_COL.search(n)) or \
@@ -282,5 +326,10 @@ def search(entry: dict, q: str, filters: list[dict], sort: dict | None, offset: 
         rest.sort(key=lambda x: order[x], reverse=desc)
         keep = rest + blank  # empty cells last, whichever way it is sorted
     page = keep[offset:offset + limit]
+    def hits(x: int) -> list[int]:  # the columns of this row where a searched word was found
+        if not words:
+            return []
+        cells = sheet.rows[x][1]
+        return [c["i"] for c in own if any(w in norm(cells[c["i"]]) for w in words)]
     return {"total": len(keep), "rows": [
-        {"row": sheet.rows[x][0], "cells": [_show(c, _text(entry, x, c), reveal) for c in cols]} for x in page]}
+        {"row": sheet.rows[x][0], "cells": [_show(c, _text(entry, x, c), reveal) for c in cols], "hits": hits(x)} for x in page]}
