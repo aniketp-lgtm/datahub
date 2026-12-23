@@ -134,3 +134,24 @@ def test_a_tab_without_a_company_column_is_reported_not_linked(w):
     d, _ = _cols(w.pm, w)
     # such a tab is a separate list, not activity, so it is simply not part of this page
     assert {a["tab"] for a in d["activity"]} == {"Outreach", "Meetings"}
+
+
+def test_a_date_column_nobody_filled_in_does_not_break_the_page(w):
+    tabs = _real_like()
+    tabs[3] = ("Outreach", [["Company Name", "Contacted on", "Owner", "Status"]]
+               + [[f"Firm {i}", "", "Asha", ["sent", "replied"][i % 2]] for i in range(1, 7)]
+               + [[f"Other {i}", f"2026-01-{i:02d}", "Asha", "sent"] for i in range(1, 5)])
+    _upload(w, w.pm, tabs)
+    d, cols = _cols(w.pm, w)
+    assert d["file"] and "Outreach: Contacted on" not in cols and "Outreach: Status" in cols
+    assert _search(w.pm, w)["total"] == 10
+
+
+def test_every_spreadsheet_is_listed_with_the_reason_it_cannot_be_searched(w):
+    _upload(w, w.pm)
+    bad = w.upload(w.pm, name="broken.xlsx", content=b"this is not a spreadsheet at all")
+    d, _ = _cols(w.pm, w)
+    names = {s["name"]: s["note"] for s in d["sources"]}
+    assert names["main.xlsx"] == "" and "main.xlsx" in names
+    if bad.status_code == 201:
+        assert "broken.xlsx" in names

@@ -41,6 +41,18 @@ class SearchIn(BaseModel):
     limit: int = Field(default=50, ge=1, le=100)
 
 
+def _all_sheets(db: Session, project_id) -> list[dict]:
+    """Every spreadsheet of the project, with the reason when it cannot be searched yet."""
+    files = db.scalars(select(File).where(File.project_id == project_id, File.file_type == "spreadsheet",
+                                          File.deleted_at.is_(None)).order_by(File.name))
+    out = []
+    for f in files:
+        note = "" if f.status == "ready" and not f.extraction_failed else \
+            "could not be read" if f.extraction_failed or f.status == "rejected" else "still being processed"
+        out.append({"id": f.id, "name": f.name, "note": note})
+    return out
+
+
 def _sources(db: Session, project_id) -> list[File]:
     files = list(db.scalars(select(File).where(
         File.project_id == project_id, File.file_type == "spreadsheet", File.status == "ready",
@@ -70,7 +82,7 @@ def describe(project_id: uuid.UUID, file_id: uuid.UUID | None = None, user: User
     files, f, entry = _entry(db, project.id, file_id)
     reveal = perm.can_upload(db, user, project)
     out = {"project": {"id": project.id, "name": project.name}, "can_reveal": reveal,
-           "sources": [{"id": x.id, "name": x.name} for x in files], "file": None, "tab": "", "others": [], "activity": [],
+           "sources": _all_sheets(db, project.id), "file": None, "tab": "", "others": [], "activity": [],
            "columns": [], "total": 0}
     if f is not None and entry["sheet"] is not None:
         out.update(file={"id": f.id, "name": f.name}, tab=entry["tab"], others=entry["others"], activity=entry["activity"], total=len(entry["sheet"].rows),

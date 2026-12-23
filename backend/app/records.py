@@ -159,6 +159,8 @@ def _link_activity(main: Sheet, tabs: list[Sheet]) -> tuple[list[dict], list[dic
             if kind == "date":
                 ds = [[d for v in p if (d := parse_date(v))] for p in per]
                 every = [d for row in ds for d in row]
+                if not every:
+                    continue  # none of the rows tied to the main list has a date: nothing to filter on
                 col["min"], col["max"] = min(every).isoformat(), max(every).isoformat()
                 virtual[k] = {"shown": [max(r).isoformat() if r else "" for r in ds], "dates": ds}
             else:
@@ -188,7 +190,10 @@ def load(file, data_reader) -> dict:
         entry = {"sheet": main, "tab": main.name, "others": others, "columns": columns, "activity": [], "virtual": {},
                  "nums": {c["i"]: [cm._number(cells[c["i"]]) if cells[c["i"]] else None for _, cells in main.rows]
                           for c in columns if c["kind"] == "number"}}
-        extra, report, virtual = _link_activity(main, [x for x in sheets if roles.get(x.name) == "activity" and x is not main])
+        try:
+            extra, report, virtual = _link_activity(main, [x for x in sheets if roles.get(x.name) == "activity" and x is not main])
+        except Exception:  # the main list can still be searched without the activity filters
+            extra, report, virtual = [], [{"tab": "", "rows": 0, "linked": 0, "note": "the activity tabs could not be read, so they are not used as filters"}], {}
         entry["columns"] = columns + extra
         entry["activity"], entry["virtual"] = report, virtual
         for c in extra:

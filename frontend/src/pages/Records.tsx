@@ -5,7 +5,7 @@ import { Status, useApp, useLoad } from "../ctx";
 
 type Col = { i: number; name: string; group: string; kind: "text" | "choice" | "number" | "date"; filled: number; sensitive: boolean; activity?: boolean; values?: string[]; min?: number | string; max?: number | string };
 type Info = {
-  project: { id: string; name: string }; can_reveal: boolean; sources: { id: string; name: string }[];
+  project: { id: string; name: string }; can_reveal: boolean; sources: { id: string; name: string; note: string }[];
   file: { id: string; name: string } | null; tab: string; others: string[]; activity: { tab: string; rows: number; linked: number; note: string }[]; columns: Col[]; total: number;
 };
 type Filter = { col: number; op: "in" | "range" | "contains" | "dates"; values: string[]; min: number | null; max: number | null; text: string; after: string; before: string };
@@ -106,8 +106,8 @@ export default function Records() {
             : <div className="sub">This project has no spreadsheet to search yet.</div>}
         </div>
         {d.sources.length > 1 && (
-          <select aria-label="Spreadsheet" value={d.file?.id ?? ""} onChange={(e) => setFileId(e.target.value)}>
-            {d.sources.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+          <select aria-label="Spreadsheet" value={fileId || d.file?.id || ""} onChange={(e) => setFileId(e.target.value)}>
+            {d.sources.map((s) => <option key={s.id} value={s.id} disabled={!!s.note}>{s.name}{s.note ? ` (${s.note})` : ""}</option>)}
           </select>
         )}
       </div>
@@ -116,7 +116,9 @@ export default function Records() {
         <div className="small">Activity tabs used as filters: {d.activity.map((a) => `${a.tab} (${a.linked} of ${a.rows} rows tied to a company${a.note ? `; ${a.note}` : ""})`).join(" · ")}</div>
       )}
 
-      {!d.file && <div className="card empty">Upload a spreadsheet to the project, or link a Google Sheet, and its main list appears here. <Link to={`/projects/${d.project.id}`}>Go to the files</Link></div>}
+      {info.error && <div className="error">{info.error}</div>}
+
+      {!d.file && !info.error && <div className="card empty">Upload a spreadsheet to the project, or link a Google Sheet, and its main list appears here. <Link to={`/projects/${d.project.id}`}>Go to the files</Link></div>}
 
       {d.file && (
         <>
