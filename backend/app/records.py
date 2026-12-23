@@ -4,7 +4,7 @@ import threading
 from collections import OrderedDict
 from datetime import date, datetime
 
-from . import clientmodel as cm
+from . import sheetutil as cm
 from .contacts import mask_email, mask_phone
 from .rows import Sheet, norm, parse_sheets
 

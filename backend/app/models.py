@@ -283,38 +283,6 @@ class DuplicateFinding(Base):
     )
 
 
-class ClientModel(Base):
-    """Where a project's client model lives (a Google Sheet)."""
-    __tablename__ = "client_models"
-    project_id: Mapped[uuid.UUID] = fk("projects.id", primary_key=True, ondelete="CASCADE")
-    sheet_url: Mapped[str] = mapped_column(String(500), default="")
-    sheet_id: Mapped[str] = mapped_column(String(200), default="")
-    connected_by: Mapped[uuid.UUID | None] = fk("users.id", nullable=True)
-    connected_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-
-
-class ModelVersion(Base):
-    """A snapshot of the model's variables. One draft at most per project; published ones are numbered."""
-    __tablename__ = "model_versions"
-    id: Mapped[uuid.UUID] = pk()
-    project_id: Mapped[uuid.UUID] = fk("projects.id", ondelete="CASCADE", index=True)
-    status: Mapped[str] = mapped_column(String(20), default="draft")
-    version_no: Mapped[int | None] = mapped_column(Integer)
-    variables = mapped_column(JSONB, default=list)
-    errors = mapped_column(JSONB, default=list)
-    report = mapped_column(JSONB, default=list, server_default=text("'[]'::jsonb"), nullable=False)  # what was made of each tab
-    source: Mapped[str] = mapped_column(String(300), default="")
-    note: Mapped[str] = mapped_column(String(300), default="")
-    created_by: Mapped[uuid.UUID | None] = fk("users.id", nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
-    author: Mapped[User | None] = relationship()
-    __table_args__ = (
-        CheckConstraint("status in ('draft', 'published')", name="ck_model_status"),
-        UniqueConstraint("project_id", "version_no", name="uq_model_version"),
-        Index("uq_model_draft", "project_id", unique=True, postgresql_where="status = 'draft'"),
-    )
-
-
 class MasterSheet(Base):
     """The master of a project: all its spreadsheets and tabs merged into one view-only table. Rebuilt by DataHub only."""
     __tablename__ = "master_sheets"
@@ -329,31 +297,6 @@ class MasterSheet(Base):
     messages = mapped_column(JSONB, default=dict, nullable=False)
     trace = mapped_column(JSONB, default=dict, nullable=False)
     report = mapped_column(JSONB, default=dict, nullable=False)
-
-
-class ColumnAlias(Base):
-    """A column name a person has matched to a variable (or marked as not part of the model).
-    Remembered for this project only."""
-    __tablename__ = "column_aliases"
-    project_id: Mapped[uuid.UUID] = fk("projects.id", primary_key=True, ondelete="CASCADE")
-    column_norm: Mapped[str] = mapped_column(String(300), primary_key=True)
-    variable: Mapped[str | None] = mapped_column(String(200))  # None = not part of the model
-    set_by: Mapped[uuid.UUID | None] = fk("users.id", nullable=True)
-    set_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
-
-
-class FileMapping(Base):
-    """How a spreadsheet's columns map to the project's model, and what the rule checks found."""
-    __tablename__ = "file_mappings"
-    file_id: Mapped[uuid.UUID] = fk("files.id", primary_key=True, ondelete="CASCADE")
-    project_id: Mapped[uuid.UUID] = fk("projects.id", ondelete="CASCADE", index=True)
-    model_version_no: Mapped[int] = mapped_column(Integer)
-    status: Mapped[str] = mapped_column(String(20))  # mapped | needs_review
-    unmapped: Mapped[int] = mapped_column(Integer, default=0)
-    problems: Mapped[int] = mapped_column(Integer, default=0)
-    detail = mapped_column(JSONB, default=dict)
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
-    file: Mapped[File] = relationship()
 
 
 class Notification(Base):

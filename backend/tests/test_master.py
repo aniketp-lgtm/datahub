@@ -2,7 +2,7 @@ import io
 
 from openpyxl import load_workbook
 
-from tests.test_model import _workbook
+from tests.helpers import _workbook
 
 PEOPLE = [("Asha Rao", "Asha Foods Pvt Ltd", "CEO", "asha@ashafoods.com", "https://www.linkedin.com/in/asha-rao"),
           ("Vikram Shah", "Shah Metals Ltd", "CTO", "vikram@shahmetals.com", "https://www.linkedin.com/in/vikram-shah"),

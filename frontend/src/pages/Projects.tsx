@@ -81,7 +81,6 @@ export default function Projects() {
               <span className={"pill" + (p.my_level >= 2 ? " dark" : p.my_role === "Upload" ? " good" : " grey")}>{p.my_role}</span>
             </div>
             <div className="small">{p.group.name}{p.archived ? " · Archived" : ""}</div>
-            <div><span className={"pill " + (p.model_version ? "good" : "warn")}>{p.model_version ? `Model v${p.model_version}` : "No client model"}</span></div>
             {p.description && <div className="desc">{p.description}</div>}
             <div className="meta num">{p.file_count} {p.file_count === 1 ? "file" : "files"} · {size(p.total_bytes)} · {p.member_count} {p.member_count === 1 ? "member" : "members"}</div>
           </Link>

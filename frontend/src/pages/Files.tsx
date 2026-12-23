@@ -228,23 +228,8 @@ export default function Files() {
           {!projectId && <div className="seg" style={{ margin: "6px 0" }}><button className="on">Files</button><button onClick={() => setView("master")}>Master sheets</button></div>}
           <div className="sub">{projectId ? (p ? `${p.group.name} · your access: ${p.my_role}` : "") : "Every file in the projects you can see."}</div>
         </div>
-        {p && <div className="row"><Link className="btn" to={`/projects/${p.id}/search`}>Search the main list</Link><Link className="btn" to={`/projects/${p.id}/model`}>Client model</Link>{p.my_level >= 2 && <Link className="btn" to={`/access?project=${p.id}`}>Manage access</Link>}</div>}
+        {p && <div className="row"><Link className="btn" to={`/projects/${p.id}/search`}>Search the main list</Link>{p.my_level >= 2 && <Link className="btn" to={`/access?project=${p.id}`}>Manage access</Link>}</div>}
       </div>
-
-      {p && !p.model_version && (
-        <div className="model-card none">
-          <div className="grow"><strong>This project has no client model yet</strong>
-            <div className="small">{p.my_level >= 2 ? "Upload the client model first: it checks every spreadsheet you add and matches its columns." : "A project manager needs to upload the client model. Until then spreadsheets are not checked."}</div></div>
-          <Link className="btn pri" to={`/projects/${p.id}/model`}>{p.my_level >= 2 ? "Upload the client model" : "About the client model"}</Link>
-        </div>
-      )}
-      {p && p.model_version && (
-        <div className="model-card">
-          <div className="grow"><strong>Client model v{p.model_version}</strong>
-            <div className="small">{p.files_to_review > 0 ? `${p.files_to_review} ${p.files_to_review === 1 ? "spreadsheet has" : "spreadsheets have"} columns to match.` : "All spreadsheets are matched to the model."}</div></div>
-          <Link className="btn" to={`/projects/${p.id}/model`}>{p.my_level >= 2 ? "Update model" : "View model"}</Link>
-        </div>
-      )}
 
       {p && p.can_upload && !p.archived && (
         <div className={"drop row between" + (over ? " over" : "")} onDragOver={(e) => { e.preventDefault(); setOver(true); }} onDragLeave={() => setOver(false)} onDrop={onDrop}>

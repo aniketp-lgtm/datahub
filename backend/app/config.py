@@ -33,7 +33,7 @@ class Settings(BaseSettings):
     bootstrap_admin_password: str = ""
     bootstrap_admin_name: str = "Administrator"
 
-    # Google Sheets (client models): the JSON of the service account key, as one value.
+    # Google Sheets (registers and linked sheets): the JSON of the service account key, as one value.
     google_service_account_json: str = ""
     register_sync_seconds: int = 300
     sheet_sync_seconds: int = 60          # how often linked Google Sheets are refreshed in the background

@@ -75,15 +75,6 @@ class SheetLink(BaseModel):
     sheet_url: str = Field(max_length=500)
 
 
-class PublishIn(BaseModel):
-    note: str = Field(default="", max_length=300)
-
-
-class MappingIn(BaseModel):
-    # column name -> variable name, or null for "not part of the model"
-    columns: dict[str, str | None]
-
-
 class RegisterIn(BaseModel):
     project_id: uuid.UUID | None = None  # empty = the company-wide register
     sheet_url: str = Field(max_length=500)

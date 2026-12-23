@@ -17,7 +17,6 @@ import Dashboard from "./pages/Dashboard";
 import Downloads from "./pages/Downloads";
 import Duplicates from "./pages/Duplicates";
 import Records from "./pages/Records";
-import Model from "./pages/Model";
 import Notifications from "./pages/Notifications";
 import Registers from "./pages/Registers";
 import Contacts from "./pages/Contacts";
@@ -209,7 +208,6 @@ export default function App() {
             <Route path="/" element={<Projects />} />
             <Route path="/files" element={<Files />} />
             <Route path="/projects/:projectId" element={<Files />} />
-            <Route path="/projects/:projectId/model" element={<Model />} />
             <Route path="/projects/:projectId/search" element={<Records />} />
             <Route path="/files/:fileId" element={<FileDetail />} />
             <Route path="/settings/*" element={<Settings />} />

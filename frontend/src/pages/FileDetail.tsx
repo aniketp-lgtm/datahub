@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { api, day, FileRow, Finding, Folder, size, TYPE_LABEL, when } from "../api";
 import FindingCard from "../Finding";
-import MappingPanel from "../Mapping";
 import Preview from "../Preview";
 import RequestDownload from "../RequestDownload";
 import SheetEditor from "../SheetEditor";
@@ -92,7 +91,6 @@ export default function FileDetail() {
           {d.duplicates.map((x) => <FindingCard key={x.id} d={x} onDone={file.reload} />)}
         </div>
       )}
-      {d.file_type === "spreadsheet" && d.status === "ready" && !trashed && <MappingPanel key={d.updated_at} fileId={d.id} projectId={d.project.id} />}
       <div className="split">
         <div className="wide stack">
           {d.status === "ready" && !trashed

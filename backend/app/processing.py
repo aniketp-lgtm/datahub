@@ -6,11 +6,11 @@ safe to run twice, so it can move to a separate worker queue unchanged.
 import logging
 import uuid
 
-from . import audit, clientmodel, contacts, dedupe, master, notify
+from . import audit, contacts, dedupe, master, notify
 from .config import get_settings
 from .db import SessionLocal
 from .extract import extract_text
-from .models import File, FileMapping, now
+from .models import File, now
 from .storage import get_storage
 
 log = logging.getLogger("datahub.processing")
@@ -71,20 +71,7 @@ def process_file(file_id: uuid.UUID, resync: bool = False, quiet: bool = False) 
         except Exception:
             db.rollback()
             log.exception("duplicate check failed for %s", f.id)
-        # 5. Client model: map the spreadsheet's columns to the project's variables and check the values.
-        try:
-            clientmodel.map_file(db, f, None if f.extraction_failed else data)
-            db.flush()
-            mapping = db.get(FileMapping, f.id)
-            if mapping is not None and mapping.unmapped and not resync:
-                notify.send(db, notify.deciders(db, f.project), "mapping", f"Columns to match: {f.name}",
-                            f"{mapping.unmapped} column(s) match no variable of the model in {f.project.name}.",
-                            f"/files/{f.id}")
-            db.commit()
-        except Exception:
-            db.rollback()
-            log.exception("model mapping failed for %s", f.id)
-        # 6. Common contacts: a sheet with a name and an email or phone column is read as a contact list.
+        # 5. Common contacts: a sheet with a name and an email or phone column is read as a contact list.
         try:
             n = contacts.extract(db, f, None if f.extraction_failed else data)
             if n and not resync:
@@ -93,6 +80,6 @@ def process_file(file_id: uuid.UUID, resync: bool = False, quiet: bool = False) 
         except Exception:
             db.rollback()
             log.exception("reading contacts failed for %s", f.id)
-        # 7. The project's master sheet is rebuilt a few seconds from now, so it includes this file.
+        # 6. The project's master sheet is rebuilt a few seconds from now, so it includes this file.
         if f.file_type == "spreadsheet":
             master.request(f.project_id)

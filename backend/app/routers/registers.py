@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 
 from .. import audit
 from .. import registers as reg
-from ..clientmodel import service_account_email, sheet_id_from
+from ..sheetutil import service_account_email, sheet_id_from
 from ..db import get_db
 from ..models import Project, Register, User
 from ..schemas import RegisterIn

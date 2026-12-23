@@ -487,7 +487,7 @@ function NotificationsSection({ data }: Section) {
   void data;
   const rows: [string, string, boolean, ((v: boolean) => void) | undefined, boolean][] = [
     ["Access updates", "When your access to a project is granted, changed or removed, and when an access request you sent is decided. If you manage projects, also when someone asks for access.", n.access, (v) => set({ access: v }), false],
-    ["File checks", "When an uploaded file looks like a duplicate of another, or a spreadsheet has columns to match to the client model.", n.files, (v) => set({ files: v }), false],
+    ["File checks", "When an uploaded file looks like a duplicate of another.", n.files, (v) => set({ files: v }), false],
     ["Account security", "When your password is changed. These cannot be switched off.", true, undefined, true],
   ];
   return (

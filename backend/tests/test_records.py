@@ -1,6 +1,6 @@
 import io
 
-from tests.test_model import _real_like, _workbook
+from tests.helpers import _real_like, _workbook
 
 
 def _upload(w, client, tabs=None, name="main.xlsx"):
@@ -196,3 +196,14 @@ def test_each_row_says_which_columns_the_searched_words_were_found_in(w):
     assert r["total"] == 5
     assert set(r["rows"][0]["hits"]) == {cols["Industry"]["i"], cols["City"]["i"]}
     assert _search(w.pm, w)["rows"][0]["hits"] == []
+
+
+def test_tabs_are_told_apart_by_their_content():
+    from app.rows import parse_sheets
+    from app.sheetutil import classify_tabs
+    sheets = parse_sheets("m.xlsx", _workbook(_real_like()))
+    roles, report = classify_tabs([(s.name, [s.headers] + [c for _, c in s.rows]) for s in sheets])
+    assert roles == {"Index": "reference", "Model Build Logic": "reference", "Model Build": "master",
+                     "Outreach": "activity", "Meetings": "activity"}
+    main = next(s for s in sheets if s.name == "Model Build")
+    assert main.groups[:3] == ["", "", "Primary"] or "Primary" in main.groups      # the band above the header names the groups

@@ -78,18 +78,14 @@ def test_notifications_for_access_events(w):
     assert w.outsider.get("/api/notifications/count").json() == {"unread": 0}
 
 
-def test_notifications_for_duplicates_and_columns(w):
-    from tests.test_model import publish, csv
-    publish(w.pm, w)
+def test_notifications_for_duplicates(w):
     rows = b"id,name,city,amount\n1,Ada,Porto,100\n2,Ben,Lisbon,200\n"
     w.upload(w.emp, name="jan.csv", content=rows)
     fid = w.upload(w.emp2 if False else w.emp, name="feb.csv", content=rows + b"3,Cy,Faro,300\n").json()["id"]
     pm = w.pm.get("/api/notifications").json()["items"]
     kinds = {(n["kind"], n["link"]) for n in pm}
     assert ("duplicate", f"/files/{fid}") in kinds
-    assert all(k != "mapping" for k, _ in kinds)                              # columns are matched without asking anyone
     assert "Possible duplicates: feb.csv" in titles(w.emp)                    # the uploader is told too
-    assert all(n["kind"] != "mapping" for n in w.emp.get("/api/notifications").json()["items"])
     assert titles(w.emp2) == ["You now have View access to Alpha"]            # a plain member is not bothered
 
 
@@ -159,7 +155,7 @@ def test_registers(w, monkeypatch):
 
 
 def test_google_refusals_are_explained():
-    from app.clientmodel import google_problem
+    from app.sheetutil import google_problem
 
     class R:
         def __init__(self, code, body):

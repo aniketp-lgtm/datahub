@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 
 from .. import audit, sheetlink
 from .. import permissions as perm
-from ..clientmodel import service_account_email, sheet_id_from
+from ..sheetutil import service_account_email, sheet_id_from
 from ..db import get_db
 from ..models import File, FileVersion, SheetLink, User, now
 from ..processing import process_file
