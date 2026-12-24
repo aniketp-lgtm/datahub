@@ -23,20 +23,35 @@ export async function api<T = any>(path: string, opts: { method?: string; json?:
     headers["Content-Type"] = "application/json";
     body = JSON.stringify(opts.json);
   } else if (opts.form) body = opts.form;
-  // A request that gets no answer for a minute is given up, with a reason, instead of leaving the page loading for ever.
-  // (Uploads take longer, so they are not cut off.)
-  const ctl = new AbortController();
-  const timer = opts.form ? 0 : window.setTimeout(() => ctl.abort(), 60_000);
-  let res: Response;
-  try {
-    res = await fetch("/api" + path, { method: opts.method ?? "GET", headers, body, credentials: "same-origin", signal: ctl.signal });
-  } catch (e: any) {
-    throw new ApiError(0, e?.name === "AbortError"
-      ? "The server did not answer within a minute. On the free test setup it may be waking up or busy; wait a moment and try again."
-      : "Could not reach the server. Check your connection and try again.", null);
-  } finally {
-    if (timer) window.clearTimeout(timer);
+  // A reading request that gets no answer (the free test server asleep or busy) is tried again, a few times, with a
+  // notice on screen. Requests that change something are never repeated on their own: they could be applied twice.
+  const reading = (opts.method ?? "GET") === "GET";
+  const tries = reading ? 4 : 1;
+  const waits = [2000, 5000, 10000];
+  let res: Response | null = null;
+  let failure = "";
+  for (let attempt = 0; attempt < tries && !res; attempt++) {
+    if (attempt > 0) {
+      window.dispatchEvent(new CustomEvent("dh-waking", { detail: true }));
+      await new Promise((r) => window.setTimeout(r, waits[attempt - 1]));
+    }
+    // Each try is given up after 25 seconds (a minute for one-off requests); uploads are not cut off.
+    const ctl = new AbortController();
+    const timer = opts.form ? 0 : window.setTimeout(() => ctl.abort(), reading ? 25_000 : 60_000);
+    try {
+      const r = await fetch("/api" + path, { method: opts.method ?? "GET", headers, body, credentials: "same-origin", signal: ctl.signal });
+      if (reading && [502, 503, 504].includes(r.status) && attempt < tries - 1) { failure = "The server is starting up."; continue; }
+      res = r;
+    } catch (e: any) {
+      failure = e?.name === "AbortError"
+        ? "The server did not answer in time. On the free test setup it may be waking up or busy; wait a moment and try again."
+        : "Could not reach the server. Check your connection and try again.";
+    } finally {
+      if (timer) window.clearTimeout(timer);
+    }
   }
+  if (tries > 1) window.dispatchEvent(new CustomEvent("dh-waking", { detail: false }));
+  if (!res) throw new ApiError(0, failure, null);
   const data = await res.json().catch(() => null);
   if (!res.ok) {
     if (res.status === 401 && !path.startsWith("/auth/")) window.dispatchEvent(new Event("dh-logout"));

@@ -25,7 +25,21 @@ import Notice from "./pages/Notice";
 
 const ROLE = { admin: "Administrator", manager: "Manager", user: "Employee" };
 
+/** Shown while a page's request is being tried again, e.g. when the free test server is waking up. */
+function WakingNotice() {
+  const [on, setOn] = useState(false);
+  useEffect(() => {
+    const h = (e: Event) => setOn(!!(e as CustomEvent).detail);
+    window.addEventListener("dh-waking", h);
+    return () => window.removeEventListener("dh-waking", h);
+  }, []);
+  if (!on) return null;
+  return <div className="banner" role="status" style={{ position: "fixed", top: 10, left: "50%", transform: "translateX(-50%)", zIndex: 60, boxShadow: "0 4px 16px rgba(0,0,0,.18)" }}>
+    The server is waking up or busy. Trying again automatically…</div>;
+}
+
 export default function App() {
+  const [down, setDown] = useState(false); // the server could not be reached at all
   const [me, setMe] = useState<Me | null | undefined>(undefined); // undefined = still checking
   const [config, setConfig] = useState({ test_mode: false, max_upload_mb: 500, temporary_storage: false });
   const [toastMsg, setToastMsg] = useState("");
@@ -40,7 +54,8 @@ export default function App() {
   useTableLabels();
 
   const refreshMe = useCallback(() => {
-    api<Me>("/auth/me").then(setMe).catch(() => setMe(null));
+    api<Me>("/auth/me").then((m) => { setDown(false); setMe(m); })
+      .catch((e) => { if (e?.status === 0 || e?.status >= 500) setDown(true); else setMe(null); }); // not signed in is not the same as not reachable
   }, []);
   useEffect(() => {
     refreshMe();
@@ -145,8 +160,10 @@ export default function App() {
   }, [navOpen, menuOpen]);
 
   if (location.pathname === "/verify") return <Verify />;
-  if (me === undefined) return <div className="center" role="status">Loading…</div>;
-  if (me === null) return <Login onDone={refreshMe} />;
+  if (down) return <div className="center stack" style={{ gap: 12, textAlign: "center" }}><WakingNotice /><div>The server could not be reached. On the free test setup it may still be waking up.</div>
+    <div><button className="btn pri" onClick={() => { setDown(false); refreshMe(); }}>Try again</button></div></div>;
+  if (me === undefined) return <div className="center" role="status"><WakingNotice />Loading…</div>;
+  if (me === null) return <><WakingNotice /><Login onDone={refreshMe} /></>;
   if (me.notice_needed) return <AppCtx.Provider value={{ me, config, toast, refreshMe, confirm, ask }}><Notice gate onDone={refreshMe} onLogout={() => api("/auth/logout", { method: "POST" }).finally(() => setMe(null))} /></AppCtx.Provider>;
 
   const logout = () => api("/auth/logout", { method: "POST" }).finally(() => setMe(null));
@@ -159,6 +176,7 @@ export default function App() {
 
   return (
     <AppCtx.Provider value={{ me, config, toast, refreshMe, confirm, ask }}>
+      <WakingNotice />
       <div className="app">
         <header className="topbar">
           <button className="iconbtn" aria-label="Open the menu" aria-expanded={navOpen} onClick={() => setNavOpen(true)}><Icon name="menu" size={20} /></button>
