@@ -559,3 +559,13 @@ kbd{font:600 12px var(--mono,monospace);background:var(--surface-2);border:1px s
 .attn{display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid var(--line);font-size:13.5px;color:var(--text);text-decoration:none}
 .attn:last-child{border-bottom:0}
 .attn:hover{color:var(--accent)}
+
+/* Sharing a Google Sheet with DataHub: a step that has to be done first, so it stands out */
+.share-step{border:1px solid color-mix(in srgb,var(--warn) 45%,transparent);background:var(--warn-soft);border-radius:var(--r-lg);padding:12px 14px;display:flex;flex-direction:column;gap:8px;margin:4px 0 14px}
+.share-head{display:flex;align-items:center;gap:8px;font-weight:600;color:var(--warn);font-size:14px}
+.share-n,.share-n2{display:inline-flex;align-items:center;justify-content:center;min-width:20px;height:20px;border-radius:50%;background:var(--warn);color:var(--warn-soft);font-size:12px;font-weight:700}
+.share-n2{background:var(--accent);color:#fff;margin-right:6px}
+.share-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.share-mail{flex:1 1 220px;min-width:0;padding:8px 10px;background:var(--surface);border:1px solid var(--line-strong);border-radius:var(--r);font-size:13px;color:var(--text);user-select:all;overflow-wrap:anywhere}
+.share-ok{display:flex;flex-direction:row;gap:8px;align-items:center;justify-content:flex-start;font-size:13px;color:var(--text);cursor:pointer;font-weight:500}
+.share-ok input{width:auto;height:auto;min-height:0;margin:0;flex:none}

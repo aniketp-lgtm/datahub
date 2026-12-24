@@ -183,8 +183,8 @@ export default function Files() {
   };
   const linkSheet = async () => {
     const info = await api<{ service_account_email: string | null }>("/sheets/info").catch(() => null);
-    const share = info?.service_account_email ? `Link to the sheet. First share it with ${info.service_account_email} as an Editor` : "Link to the sheet";
-    const url = await ask("Link a Google Sheet", "", { label: share, action: "Link sheet" });
+    const email = info?.service_account_email;
+    const url = await ask("Link a Google Sheet", "", { label: "Paste the link of the sheet", action: "Link sheet", share: email ? { email, role: "Editor" } : undefined });
     if (!url?.trim()) return;
     setBusy("Linking the sheet…");
     try {

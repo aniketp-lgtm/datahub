@@ -144,7 +144,7 @@ export default function App() {
       done: (ok) => { setDialog(null); resolve(ok); } });
   }), []);
   const ask = useCallback<Ctx["ask"]>((title, initial, opts) => new Promise((resolve) => {
-    setDialog({ kind: "ask", title, label: opts?.label ?? "Name", initial: initial ?? "", action: opts?.action ?? "Save",
+    setDialog({ kind: "ask", title, label: opts?.label ?? "Name", initial: initial ?? "", action: opts?.action ?? "Save", share: opts?.share,
       done: (value) => { setDialog(null); resolve(value); } });
   }), []);
 

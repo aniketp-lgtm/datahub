@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { api, when } from "../api";
 import { Status, useApp, useLoad } from "../ctx";
+import { ShareStep } from "../ui";
 
 type R = { id: string; project: { id: string; name: string } | null; sheet_url: string; last_synced_at: string | null; last_error: string; pending: boolean };
 type Data = { google_ready: boolean; service_account_email: string | null; company: R | null; projects: R[]; all_projects: { id: string; name: string }[] };
@@ -41,7 +42,7 @@ export default function Registers() {
       {data && (
         <>
           {data.google_ready
-            ? <div className="card pad"><div>Share each register sheet with <strong>{data.service_account_email}</strong> as an <strong>Editor</strong>, then paste its link below.</div><div className="small">Registers with changes are written again every few minutes, and all of them once a day. File contents are never written, only names and details.</div></div>
+            ? <div className="card pad stack">{data.service_account_email && <ShareStep email={data.service_account_email} />}<div>Do this for each register sheet, then paste its link below.</div><div className="small">Registers with changes are written again every few minutes, and all of them once a day. File contents are never written, only names and details.</div></div>
             : <div className="banner">Google Sheets is not connected on this site yet. Add the Google service account (GOOGLE_SERVICE_ACCOUNT_JSON) on the hosting service first. You can save sheet links now; writing starts once Google is connected.</div>}
           <div className="card pad stack">
             <h2>Company-wide register</h2>

@@ -66,17 +66,44 @@ export function FilterToggle({ open, active, onToggle, label = "Filters and sort
 
 export type DialogRequest =
   | { kind: "confirm"; title: string; message: string; action: string; danger: boolean; done: (ok: boolean) => void }
-  | { kind: "ask"; title: string; label: string; initial: string; action: string; done: (value: string | null) => void };
+  | { kind: "ask"; title: string; label: string; initial: string; action: string; share?: { email: string; role: string }; done: (value: string | null) => void };
+
+/** The address a Google Sheet must be shared with before DataHub can use it, with one click to copy it. */
+export function ShareStep({ email, role = "Editor", onDone }: { email: string; role?: string; onDone?: (done: boolean) => void }) {
+  const [copied, setCopied] = useState(false);
+  const code = useRef<HTMLElement>(null);
+  async function copy() {
+    try { await navigator.clipboard.writeText(email); }
+    catch {  // older browsers, or no permission: select the text so Ctrl+C works
+      const r = document.createRange(); r.selectNodeContents(code.current!); const sel = window.getSelection(); sel?.removeAllRanges(); sel?.addRange(r);
+      document.execCommand?.("copy");
+    }
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 2500);
+  }
+  return (
+    <div className="share-step" role="group" aria-label="Share the sheet first">
+      <div className="share-head"><span className="share-n">1</span>Share your Google Sheet with this address first</div>
+      <div className="share-row">
+        <code ref={code} className="share-mail">{email}</code>
+        <button type="button" className="btn pri sm" onClick={copy}>{copied ? "Copied ✓" : "Copy address"}</button>
+      </div>
+      <div className="small">In Google Sheets press <strong>Share</strong>, paste this address, choose <strong>{role}</strong>, then <strong>Send</strong>. Linking does not work until this is done.</div>
+      {onDone && <label className="share-ok"><input type="checkbox" onChange={(e) => onDone(e.target.checked)} /> I have shared the sheet with this address</label>}
+    </div>
+  );
+}
 
 /** A modal for a yes/no question or one line of text. Escape and Cancel both answer "no". */
 export function Dialog({ req }: { req: DialogRequest }) {
   const ref = useRef<HTMLDialogElement>(null);
   const [value, setValue] = useState(req.kind === "ask" ? req.initial : "");
   const answered = useRef(false);
+  const [shared, setShared] = useState(false); // dialogs that need a sheet shared first: ticked once it has been
   useEffect(() => {
     const el = ref.current!;
     if (!el.open) el.showModal();
-    if (req.kind === "ask") el.querySelector("input")?.select();
+    if (req.kind === "ask") el.querySelector<HTMLInputElement>("input[type=text]")?.select();
   }, [req]);
   const finish = (ok: boolean) => {
     if (answered.current) return;
@@ -91,10 +118,13 @@ export function Dialog({ req }: { req: DialogRequest }) {
         <h2 id="dlg-title">{req.title}</h2>
         {req.kind === "confirm"
           ? req.message && <div className="body">{req.message}</div>
-          : <label className="field">{req.label}<input type="text" autoFocus maxLength={500} value={value} onChange={(e) => setValue(e.target.value)} /></label>}
+          : <>
+            {req.share && <ShareStep email={req.share.email} role={req.share.role} onDone={setShared} />}
+            <label className="field"><span>{req.share && <span className="share-n2">2</span>}{req.label}</span><input type="text" autoFocus={!req.share} maxLength={500} value={value} onChange={(e) => setValue(e.target.value)} /></label>
+          </>}
         <div className="actions">
           <button type="button" className="btn" onClick={() => finish(false)}>Cancel</button>
-          <button className={"btn " + (req.kind === "confirm" && req.danger ? "danger solid" : "pri")} autoFocus={req.kind === "confirm"} disabled={req.kind === "ask" && !value.trim()}>{req.action}</button>
+          <button className={"btn " + (req.kind === "confirm" && req.danger ? "danger solid" : "pri")} autoFocus={req.kind === "confirm"} disabled={req.kind === "ask" && (!value.trim() || (!!req.share && !shared))}>{req.action}</button>
         </div>
       </form>
     </dialog>
