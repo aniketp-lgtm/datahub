@@ -33,12 +33,13 @@ export default function Records() {
 export type MasterView = "people" | "companies" | "firmographics" | "messages";
 
 /** The searchable table. `mode` "master" shows the project's master sheet (merged, view-only) instead of one of its spreadsheets. */
-export function RecordsPanel({ projectId, mode, view = "people", onLoaded }: { projectId: string; mode: "records" | "master"; view?: MasterView; onLoaded?: (d: Info) => void }) {
+export function RecordsPanel({ projectId, projects = "", mode, view = "people", onLoaded }: { projectId: string; projects?: string; mode: "records" | "master"; view?: MasterView; onLoaded?: (d: Info) => void }) {
   const { toast } = useApp();
   const master = mode === "master";
-  const base = `/projects/${projectId}/${master ? "master" : "records"}`;
+  const base = projects ? "/master/combined" : `/projects/${projectId}/${master ? "master" : "records"}`;
+  const which = projects ? `&projects=${projects}` : "";  // several projects in one master sheet
   const [fileId, setFileId] = useState("");
-  const vq = master ? `view=${view}` : "";
+  const vq = master ? `view=${view}${which}` : "";
   const info = useLoad<Info>(() => api(`${base}${fileId ? `?file_id=${fileId}` : vq ? `?${vq}` : ""}`), [base, fileId, vq]);
   const [thread, setThread] = useState<Thread | null>(null);
   const [people, setPeople] = useState<{ id: string; name: string; title: string; messages: string; replies: string; status: string }[] | null>(null);
@@ -58,7 +59,7 @@ export function RecordsPanel({ projectId, mode, view = "people", onLoaded }: { p
 
   useEffect(() => { const t = setTimeout(() => { setSent(q); setPage(0); }, 250); return () => clearTimeout(t); }, [q]);
   useEffect(() => { setFilters([]); setSorts([]); setFrozen(null); setMenu(null); setPage(0); setHidden(null); setQ(""); }, [d?.file?.id, view]);
-  const body = JSON.stringify({ file_id: d?.file?.id ?? null, q: sent, sorts, offset: page * PAGE, limit: PAGE, filters });
+  const body = JSON.stringify({ file_id: master ? null : d?.file?.id ?? null, q: sent, sorts, offset: page * PAGE, limit: PAGE, filters });
   useEffect(() => {
     if (!d?.file) return;
     let live = true;
@@ -66,7 +67,7 @@ export function RecordsPanel({ projectId, mode, view = "people", onLoaded }: { p
     api<Result>(`${base}/search${vq ? `?${vq}` : ""}`, { method: "POST", json: JSON.parse(body) })
       .then((r) => live && setRes(r)).catch((e) => toast(e.message)).finally(() => live && setBusy(false));
     return () => { live = false; };
-  }, [body, base, vq]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [body, base, vq, d?.file?.id]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (shown) dlg.current?.showModal(); }, [shown]);
   useEffect(() => { if (info.data && onLoaded) onLoaded(info.data); }, [info.data]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
@@ -76,10 +77,10 @@ export function RecordsPanel({ projectId, mode, view = "people", onLoaded }: { p
     if (!id) return;
     let live = true;
     if (view === "companies") {
-      api<{ people: any[] }>(`${base}/people?company=${encodeURIComponent(id)}`).then((t) => live && setPeople(t.people)).catch(() => {});
+      api<{ people: any[] }>(`${base}/people?company=${encodeURIComponent(id)}${which}`).then((t) => live && setPeople(t.people)).catch(() => {});
       return () => { live = false; };
     }
-    api<Thread>(`${base}/messages?prospect=${encodeURIComponent(id)}`).then((t) => live && setThread(t)).catch(() => {});
+    api<Thread>(`${base}/messages?prospect=${encodeURIComponent(id)}${which}`).then((t) => live && setThread(t)).catch(() => {});
     return () => { live = false; };
   }, [shown]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -91,8 +92,8 @@ export function RecordsPanel({ projectId, mode, view = "people", onLoaded }: { p
     ? view === "firmographics" || view === "messages"
       ? cols
       : view === "companies"
-      ? [...cols.filter((c) => c.name === "ID"), ...pick("Firmographics", 4), ...cols.filter((c) => c.group === "Outreach")]
-      : [...cols.filter((c) => c.name === "ID"), ...pick("Person", 3), ...pick("Firmographics", 3), ...cols.filter((c) => ["Messages", "Replies", "Latest status", "Completeness %"].includes(c.name))]
+      ? [...cols.filter((c) => c.name === "ID" || c.name === "From project"), ...pick("Firmographics", 4), ...cols.filter((c) => c.group === "Outreach")]
+      : [...cols.filter((c) => c.name === "ID" || c.name === "From project"), ...pick("Person", 3), ...pick("Firmographics", 3), ...cols.filter((c) => ["Messages", "Replies", "Latest status", "Completeness %"].includes(c.name))]
     : cols.filter((c) => !c.activity && c.filled >= 0.3).slice(0, 8);
   const chosen = hidden ? cols.filter((c) => !hidden.has(c.i)).slice(0, 200)
     : [...firstColumns, ...cols.filter((c) => (filtered.has(c.i) || sorts.some((x) => x.col === c.i)) && !firstColumns.includes(c))];  // a column you filter or sort on is shown, to see why a row matched
@@ -135,6 +136,12 @@ export function RecordsPanel({ projectId, mode, view = "people", onLoaded }: { p
   };
   const reset = () => { setFilters([]); setSorts([]); setPage(0); };
   const total = res?.total ?? 0;
+  const title = (r: Row) => {  // a record is headed by who or what it is about
+    if (!master) return `Row ${r.row}`;
+    const at = (name: string) => r.cells[cols.findIndex((c) => c.name === name)] || "";
+    const by = view === "messages" ? at("Person") : view === "people" ? at("ID") : at("Company");
+    return by || at("ID") || `Row ${r.row}`;
+  };
   const pages = Math.max(1, Math.ceil(total / PAGE));
   const groups = visible.some((c) => c.group) ? visible.reduce<{ name: string; n: number }[]>((acc, c) => { const last = acc[acc.length - 1]; if (last && last.name === c.group) last.n++; else acc.push({ name: c.group, n: 1 }); return acc; }, []) : [];
 
@@ -161,7 +168,7 @@ export function RecordsPanel({ projectId, mode, view = "people", onLoaded }: { p
       {info.error && <div className="error">{info.error}</div>}
       {d.problems.length > 0 && <div className="error">{d.problems.map((p, i) => <div key={i}>{p}</div>)}</div>}
 
-      {!d.file && !info.error && d.problems.length === 0 && <div className="card empty">Upload a spreadsheet to the project, or link a Google Sheet, and its main list appears here. <Link to={`/projects/${d.project.id}`}>Go to the files</Link></div>}
+      {!d.file && !info.error && d.problems.length === 0 && !(master && (projects || d.master?.stale)) && <div className="card empty">Upload a spreadsheet to the project, or link a Google Sheet, and its main list appears here. <Link to={`/projects/${d.project.id}`}>Go to the files</Link></div>}
 
       {d.file && (
         <>
@@ -191,7 +198,7 @@ export function RecordsPanel({ projectId, mode, view = "people", onLoaded }: { p
                 </div>
               </details>
             </div>
-            <SavedViews projectId={d.project.id} scope={master ? view : "records"} current={state} onOpen={openView} />
+            {!projects && <SavedViews projectId={d.project.id} scope={master ? view : "records"} current={state} onOpen={openView} />}
             {(filters.length > 0 || sorts.length > 0) && (
               <div className="row" style={{ flexWrap: "wrap", gap: 6 }}>
                 {filters.map((f) => (
@@ -262,7 +269,7 @@ export function RecordsPanel({ projectId, mode, view = "people", onLoaded }: { p
       {menu && byIndex(menu.col) && (
         <ColumnMenu key={menu.col} col={{ i: menu.col, name: byIndex(menu.col).name, type: typeOf(byIndex(menu.col)) }} anchor={menu.anchor}
           filter={filters.find((f) => f.col === menu.col)} sorts={sorts} frozen={frozen === menu.col} canValues={!!d.can_reveal || !byIndex(menu.col).sensitive}
-          url={`${base}/values${vq ? `?${vq}` : ""}`} body={{ file_id: d.file?.id ?? null, q: sent, filters }}
+          url={`${base}/values${vq ? `?${vq}` : ""}`} body={{ file_id: master ? null : d.file?.id ?? null, q: sent, filters }}
           onApply={(f) => apply(menu.col, f)} onSort={(dir, add) => sortColumn(menu.col, dir, add)}
           onHide={() => hide(menu.col)} onFreeze={() => setFrozen(frozen === menu.col ? null : menu.col)} onClose={() => setMenu(null)} />
       )}
@@ -270,7 +277,7 @@ export function RecordsPanel({ projectId, mode, view = "people", onLoaded }: { p
       <dialog ref={dlg} className="dlg" style={{ width: "min(560px, calc(100vw - 32px))" }} onClose={() => setShown(null)}>
         {shown && (
           <form method="dialog">
-            <div className="row between"><h2 style={{ margin: 0 }}>{master ? (view === "companies" || view === "messages" ? shown.cells[1] || shown.cells[0] : shown.cells[0] || `Row ${shown.row}`) : `Row ${shown.row}`}</h2><button className="btn sm" value="close">Close</button></div>
+            <div className="row between"><h2 style={{ margin: 0 }}>{title(shown)}</h2><button className="btn sm" value="close">Close</button></div>
             <div className="scroll" style={{ maxHeight: "60vh" }}>
               <table><tbody>
                 {cols.filter((c) => shown.cells[c.i] && !(view === "messages" && ["Stage", "Date", "Status", "Message", "Reply"].includes(c.name))).map((c) => <tr key={c.i}><th scope="row" style={{ width: "40%" }}>{c.name}{c.group && <div className="small">{c.group}</div>}</th><td style={{ wordBreak: "break-word" }}><Hl text={shown.cells[c.i]} words={wordsFor(c.i)} /></td></tr>)}

@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { api, ApiError, day } from "../api";
 import { Status, useApp, useLoad } from "../ctx";
+import ProjectPicker from "../ProjectPicker";
 import { Info, MasterView, RecordsPanel } from "./Records";
 
 type Entry = { id: string; name: string; built: boolean; stale: boolean; spreadsheets: number; prospects: number; built_at: string | null; can_rebuild: boolean };
@@ -20,18 +21,20 @@ function Picker({ value, fields, disabled, onPick }: { value: string; fields: Fl
   );
 }
 
-/** The master sheet of one project at a time: all its spreadsheets and tabs merged into one view-only table. */
+/** The master sheet of one project, or of several together: all their spreadsheets and tabs merged into one view-only table. */
 export default function MasterSheets() {
   const { toast, me } = useApp();
   const list = useLoad<Entry[]>(() => api("/master/projects"), []);
   const wanted = useSearchParams()[0].get("project"); // set when someone comes here from a project's menu
-  const [pid, setPid] = useState("");
+  const [chosen, setChosen] = useState<string[]>([]);
+  const pid = chosen.length === 1 ? chosen[0] : "";             // one project: its own saved master sheet
+  const many = chosen.length > 1 ? chosen.join(",") : "";       // several: combined when asked for
   const [busy, setBusy] = useState(false);
   const [info, setInfo] = useState<Info | null>(null);
   const [key, setKey] = useState(0);
   const [showMap, setShowMap] = useState(false);
   const [view, setView] = useState<MasterView>("people");
-  useEffect(() => { if (!pid && list.data?.length) setPid(list.data.some((e) => e.id === wanted) ? wanted! : list.data[0].id); }, [list.data, pid, wanted]);
+  useEffect(() => { if (!chosen.length && list.data?.length) setChosen([list.data.some((e) => e.id === wanted) ? wanted! : list.data[0].id]); }, [list.data, chosen.length, wanted]);
   const cur = list.data?.find((e) => e.id === pid);
   const m = info?.master;
 
@@ -66,9 +69,7 @@ export default function MasterSheets() {
         <div>
           <div className="sub" style={{ margin: 0 }}>Every spreadsheet and tab of a project, merged into one table. Repeated people are combined, and every message is kept. The original spreadsheets are not changed.</div>
         </div>
-        <select aria-label="Project" value={pid} onChange={(e) => { setPid(e.target.value); setInfo(null); setView("people"); }}>
-          {list.data.map((e) => <option key={e.id} value={e.id}>{e.name}{e.built ? ` (${e.prospects.toLocaleString()})` : " (building…)"}</option>)}
-        </select>
+        <ProjectPicker items={list.data} chosen={chosen} onChoose={(ids) => { if (ids.join() !== chosen.join()) { setChosen(ids); setInfo(null); setView("people"); setShowMap(false); } }} />
       </div>
 
       {wanted && !list.data.some((e) => e.id === wanted) && <div className="banner">That project has no spreadsheet yet, so it has no master sheet. Another project is shown.</div>}
@@ -85,9 +86,10 @@ export default function MasterSheets() {
             <div className="row" style={{ gap: 8 }}>
               {m.built && <button className="btn sm" onClick={() => setShowMap(!showMap)}>{showMap ? "Hide" : "How the columns were merged"}</button>}
               {cur?.can_rebuild && <button className="btn sm" disabled={busy} onClick={rebuild}>{busy ? "Building…" : "Rebuild now"}</button>}
-              {me?.system_role === "admin" && m.built && <a className="btn sm" href={`/api/projects/${pid}/master/download`}>Download .xlsx</a>}
+              {me?.system_role === "admin" && m.built && <a className="btn sm" href={many ? `/api/master/combined/download?projects=${many}` : `/api/projects/${pid}/master/download`}>Download .xlsx</a>}
             </div>
           </div>
+          {many && <div className="small">Combined from {chosen.length} projects. The “From project” column shows where each row came from.</div>}
           {m.note && <div className="error">{m.note}</div>}
           {m.built && m.stats && <div className="small">
             Read {m.stats.rows_read.toLocaleString()} rows · {m.stats.exact_copies_removed.toLocaleString()} exact copies removed · {m.stats.merged_rows.toLocaleString()} rows merged into the same {m.grain === "company" ? "company" : "person"}{m.stats.company_rows_attached > 0 && <> · company details added to its people from {m.stats.company_rows_attached.toLocaleString()} company rows</>}{m.stats.ignored_values > 0 && <> · {m.stats.ignored_values.toLocaleString()} values ignored (not a link, email or number where their column said so)</>}{m.stats.kept_apart > 0 && <> · {m.stats.kept_apart} shared numbers or emails did not merge different people</>}
@@ -104,7 +106,7 @@ export default function MasterSheets() {
                       <strong>{r.column}</strong> <span className="small">in {r.file} › {r.tab} · {r.field ? `read as ${r.field}` : "kept under its own name"} — {r.why}</span>
                       <div className="small">For example: {r.samples.join(" · ") || "(empty)"}</div>
                     </div>
-                    {cur?.can_rebuild ? <Picker value="" fields={m.fields} disabled={busy} onPick={(v) => v && choose(r.column, v)} /> : <span className="small">A project manager can fix this</span>}
+                    {cur?.can_rebuild ? <Picker value="" fields={m.fields} disabled={busy} onPick={(v) => v && choose(r.column, v)} /> : <span className="small">{many ? "Change this in that project’s own master sheet" : "A project manager can fix this"}</span>}
                   </div>
                 ))}
                 {m.stats?.no_identity > 0 && (
@@ -135,7 +137,7 @@ export default function MasterSheets() {
         </div>
       )}
 
-      {pid && <RecordsPanel key={`${pid}-${key}-${m?.built_at ?? ""}-${view}`} projectId={pid} mode="master" view={view} onLoaded={setInfo} />}
+      {(pid || many) && <RecordsPanel key={`${pid || many}-${key}-${m?.built_at ?? ""}-${view}`} projectId={pid} projects={many} mode="master" view={view} onLoaded={setInfo} />}
     </div>
   );
 }

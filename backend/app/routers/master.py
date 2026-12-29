@@ -11,7 +11,7 @@ from .. import master as lib
 from .. import permissions as perm
 from .. import records
 from ..db import get_db
-from ..models import File, MasterOverride, MasterSheet, Project, User, now
+from ..models import AuditLog, File, MasterOverride, MasterSheet, Project, User, now
 from ..rows import norm
 from ..security import current_user, require_admin
 from .records import SearchIn, ValuesIn
@@ -143,6 +143,10 @@ def people(project_id: uuid.UUID, company: str = Query(max_length=20), user: Use
     m = db.get(MasterSheet, project.id)
     if m is None or company not in m.company_members:
         raise HTTPException(404, "Not found")
+    return {"people": _people(m, company)}
+
+
+def _people(m: MasterSheet, company: str) -> list[dict]:
     ix = {c["name"]: i for i, c in enumerate(m.columns)}
     by_id = {r[0]: r for r in m.rows}
     out = []
@@ -153,7 +157,7 @@ def people(project_id: uuid.UUID, company: str = Query(max_length=20), user: Use
         get = lambda n: r[ix[n]] if n in ix else ""
         out.append({"id": pid, "name": get("Name"), "title": get("Job title"), "messages": get("Messages"),
                     "replies": get("Replies"), "status": get("Latest status")})
-    return {"people": out}
+    return out
 
 
 @router.post("/projects/{project_id}/master/rebuild")
@@ -210,3 +214,107 @@ def choose_column(project_id: uuid.UUID, body: ColumnChoice, user: User = Depend
     db.commit()
     lib.build(db, project.id)
     return _meta(db, db.get(MasterSheet, project.id), project)
+
+
+# ---------------- several projects in one master ----------------
+# Only projects the person can see; contact details are shown in full only when they may see them in every one.
+
+
+def _chosen(db: Session, user: User, projects: str) -> list[Project]:
+    try:
+        ids = list(dict.fromkeys(uuid.UUID(x) for x in projects.split(",") if x))
+    except ValueError:
+        raise HTTPException(400, "Choose the projects again")
+    if len(ids) < 2:
+        raise HTTPException(400, "Choose at least two projects")
+    return [perm.get_project(db, user, i) for i in ids]  # 404 for any the person cannot see
+
+
+def _combined(db: Session, user: User, projects: str):
+    ps = _chosen(db, user, projects)
+    m, building, failed = lib.combined(db, ps)
+    return ps, m, building, failed, all(perm.can_upload(db, user, p) for p in ps)
+
+
+@router.get("/master/combined")
+def describe_combined(projects: str = Query(max_length=8000), view: str = Query(default="people", max_length=20),
+                      user: User = Depends(current_user), db: Session = Depends(get_db)):
+    ps, m, building, failed, reveal = _combined(db, user, projects)
+    name = f"{len(ps)} projects"
+    meta = {"built": False, "stale": building}
+    if m is not None:
+        stats = m.report.get("stats", {})
+        meta = {"built": True, "stale": building, "built_at": m.built_at, "grain": m.grain, "prospects": stats.get("prospects", 0),
+                "messages": stats.get("messages", 0), "note": m.note, "stats": stats, "sources": m.report.get("sources", []),
+                "mapping": m.report.get("mapping", []), "notes": m.report.get("notes", []), "left_out": m.report.get("left_out", []),
+                "companies": stats.get("companies", 0), "fields": [{"key": k, "label": v} for k, v in lib.FIELDS],
+                "review": _review(m.report.get("mapping", []))}
+    if failed:
+        meta["note"] = "The combined master sheet could not be built. Try fewer projects."
+    out = {"project": {"id": "", "name": name}, "can_reveal": reveal, "sources": [], "file": None, "tab": "Master", "others": [],
+           "activity": [], "columns": [], "total": 0, "problems": [], "master": meta, "can_rebuild": False,
+           "is_admin": user.system_role == "admin"}
+    if m is not None:
+        e = lib.entry(m, view)
+        out.update(file={"id": m.project_id, "name": f"Master sheet · {name}"}, columns=records.typed_columns(e),
+                   total=len(e["sheet"].rows), view=e["tab"].lower() if e["tab"] in lib.VIEWS.values() else "people")
+        seen = db.scalar(select(func.count()).select_from(AuditLog).where(
+            AuditLog.user_id == user.id, AuditLog.action == "Combined master sheet opened",
+            AuditLog.detail == _names(ps), AuditLog.at >= m.built_at))
+        if view == "people" and not seen:  # who put which projects side by side is on record
+            audit.log(db, user, "Combined master sheet opened", detail=_names(ps))
+            db.commit()
+    return out
+
+
+def _names(ps: list[Project]) -> str:
+    return ", ".join(sorted(p.name for p in ps))[:2000]
+
+
+@router.post("/master/combined/search")
+def search_combined(body: SearchIn, projects: str = Query(max_length=8000), view: str = Query(default="people", max_length=20),
+                    user: User = Depends(current_user), db: Session = Depends(get_db)):
+    _, m, _, _, reveal = _combined(db, user, projects)
+    if m is None:
+        return {"total": 0, "rows": []}
+    return records.search(lib.entry(m, view), body.q, [x.model_dump() for x in body.filters],
+                          body.sort.model_dump() if body.sort else None, body.offset, body.limit, reveal,
+                          [x.model_dump() for x in body.sorts])
+
+
+@router.post("/master/combined/values")
+def values_combined(body: ValuesIn, projects: str = Query(max_length=8000), view: str = Query(default="people", max_length=20),
+                    user: User = Depends(current_user), db: Session = Depends(get_db)):
+    _, m, _, _, reveal = _combined(db, user, projects)
+    if m is None:
+        return {"values": [], "distinct": 0}
+    return records.values(lib.entry(m, view), body.q, [x.model_dump() for x in body.filters], body.col, body.find, reveal)
+
+
+@router.get("/master/combined/messages")
+def messages_combined(projects: str = Query(max_length=8000), prospect: str = Query(max_length=20),
+                      user: User = Depends(current_user), db: Session = Depends(get_db)):
+    m = _combined(db, user, projects)[1]
+    if m is None or prospect not in m.trace:
+        raise HTTPException(404, "Not found")
+    return {"messages": m.messages.get(prospect, []), "sources": m.trace[prospect]}
+
+
+@router.get("/master/combined/people")
+def people_combined(projects: str = Query(max_length=8000), company: str = Query(max_length=20),
+                    user: User = Depends(current_user), db: Session = Depends(get_db)):
+    m = _combined(db, user, projects)[1]
+    if m is None or company not in m.company_members:
+        raise HTTPException(404, "Not found")
+    return {"people": _people(m, company)}
+
+
+@router.get("/master/combined/download")
+def download_combined(projects: str = Query(max_length=8000), user: User = Depends(require_admin), db: Session = Depends(get_db)):
+    ps, m, _, _, _ = _combined(db, user, projects)
+    if m is None:
+        raise HTTPException(409, "The combined master sheet is still being built. Try again shortly.")
+    audit.log(db, user, "Combined master sheet downloaded", detail=_names(ps))
+    db.commit()
+    return Response(lib.workbook(m), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f'attachment; filename="Master - {len(ps)} projects.xlsx"'})

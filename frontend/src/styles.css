@@ -626,3 +626,10 @@ dialog.dlg.cm{width:min(340px,calc(100vw - 24px));max-height:calc(100vh - 16px);
 table.frozen th:nth-child(2),table.frozen td:nth-child(2){position:sticky;left:0;z-index:2;background:var(--surface);box-shadow:1px 0 0 var(--line-strong)}
 table.frozen thead th:nth-child(2){background:var(--surface-2)}
 }
+.picker{position:relative}
+.picker>summary{list-style:none;display:inline-flex;align-items:center;gap:8px;max-width:min(320px,calc(100vw - 48px))}
+.picker>summary::-webkit-details-marker{display:none}
+.picker-label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.picker-menu{position:absolute;right:0;top:calc(100% + 4px);z-index:20;width:min(320px,calc(100vw - 32px));padding:10px 12px;box-shadow:var(--shadow-pop);display:flex;flex-direction:column;gap:8px}
+.picker-list{max-height:260px;overflow:auto;border-top:1px solid var(--line);border-bottom:1px solid var(--line);padding:4px 0}
+@media (max-width:700px){.picker-menu{right:auto;left:0}}

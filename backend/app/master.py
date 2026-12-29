@@ -224,26 +224,29 @@ def _li_path(v: str) -> str:
     return m.group(1).rstrip("/").lower() if m else ""
 
 
-def _read_sources(db: Session, project_id, overrides: dict[str, str] | None = None) -> tuple[list[dict], list[dict], list[str], int]:
+def _read_sources(db: Session, project_ids: list, overrides_by: dict | None = None,
+                  names: dict | None = None) -> tuple[list[dict], list[dict], list[str], int]:
     """Every row of every usable tab of the project's spreadsheets, with its columns matched to standard fields."""
-    overrides = overrides or {}
+    overrides_by, names = overrides_by or {}, names or {}
     ignored = [0]
     rows: list[dict] = []
     mapping: list[dict] = []
     notes: list[str] = []
-    files = db.scalars(select(File).where(File.project_id == project_id, File.file_type == "spreadsheet", File.status == "ready",
-                                          File.deleted_at.is_(None), File.extraction_failed.is_(False)).order_by(File.name))
+    files = db.scalars(select(File).where(*_ready(project_ids)).order_by(File.name, File.id))
     for f in files:
+        overrides = overrides_by.get(f.project_id, {})            # a person's column choices count only within their project
+        project = names.get(f.project_id, "")                     # set when several projects are combined
+        label = f"{project} / {f.name}" if project else f.name
         try:
             with get_storage().open(f.storage_key) as src:
                 sheets = parse_sheets(f.name, src.read())
         except Exception:
-            notes.append(f"“{f.name}” could not be read (it may be gone from the test setup's temporary storage)")
+            notes.append(f"“{label}” could not be read (it may be gone from the test setup's temporary storage)")
             continue
         roles, _ = cm.classify_tabs([(s.name, [s.headers] + [c for _, c in s.rows]) for s in sheets]) if sheets else ({}, [])
         for s in sheets:
             if roles.get(s.name) == "reference":
-                mapping.append({"file": f.name, "tab": s.name, "column": "(whole tab)", "field": "", "group": "Skipped",
+                mapping.append({"file": label, "tab": s.name, "column": "(whole tab)", "field": "", "group": "Skipped",
                                 "note": "not a table of records"})
                 continue
             cols = [[clean(c[i]) for _, c in s.rows] for i in range(len(s.headers))]
@@ -287,7 +290,7 @@ def _read_sources(db: Session, project_id, overrides: dict[str, str] | None = No
                     "Firmographics" if k in dict(FIRM) else "Messages" if k in ("message", "msg_date", "status", "seq") else "Other"
                 note = "serial number, left out" if k == "skip" and i not in chosen else "left out by choice" if k == "skip" else \
                     "chosen by a person" if i in chosen else "step of the outreach sequence" if k == "seq" else ""
-                mapping.append({"file": f.name, "tab": s.name, "column": h, "key": norm(h), "field": "Message sequence" if k == "seq" else
+                mapping.append({"file": label, "tab": s.name, "column": h, "key": norm(h), "field": "Message sequence" if k == "seq" else
                                 LABEL.get(k, "") if k and k != "skip" else "",
                                 "choice": overrides.get(norm(h), ""), "group": group, "note": note, "doubt": doubts.get(i, ""),
                                 "samples": list(dict.fromkeys(v for v in cols[i] if v))[:3]})
@@ -330,7 +333,8 @@ def _read_sources(db: Session, project_id, overrides: dict[str, str] | None = No
                         events.append({"stage": b["stage"], "n": b["n"], "date": _day(date) if date else "", "message": text,
                                        "reply": reply, "status": "replied" if reply else "sent", "note": conn})
                 if fields or other or events:
-                    rows.append({"file": f.name, "tab": s.name, "row": row_no, "fields": fields, "other": other, "events": events})
+                    rows.append({"file": label, "tab": s.name, "row": row_no, "fields": fields, "other": other, "events": events,
+                             "projects": [project] if project else []})
     return rows, mapping, notes, ignored[0]
 
 
@@ -393,16 +397,26 @@ def _keys(r: dict, grain: str) -> list[str]:
     return [k for k in keys if not k.endswith(":")]
 
 
-def build_data(db: Session, project_id) -> dict:
-    rows, mapping, notes, ignored = _read_sources(db, project_id, overrides_of(db, project_id))
+PROJECT_COLUMN = "From project"
+
+
+def _union(*lists) -> list[str]:
+    return list(dict.fromkeys(x for items in lists for x in items))
+
+
+def build_data(db: Session, project_id, names: dict | None = None) -> dict:
+    """The merged data of one project, or of several (`project_id` a list and `names` their names)."""
+    ids = project_id if isinstance(project_id, list) else [project_id]
+    rows, mapping, notes, ignored = _read_sources(db, ids, {p: overrides_of(db, p) for p in ids}, names)
     total_in = len(rows)
-    seen, unique = set(), []
+    seen, unique = {}, []
     for r in rows:  # a row that is an exact copy of an earlier one adds nothing
         sig = hashlib.md5(repr((sorted((k, norm(v)) for k, v in {**r["fields"], **{"o:" + a: b for a, b in r["other"].items()}}.items()),
                                 [(e["n"], e["message"], e["date"], e["reply"]) for e in r["events"]])).encode()).hexdigest()
-        if sig in seen:
+        if sig in seen:  # an exact copy in another project: the row still belongs to both
+            seen[sig]["projects"] = _union(seen[sig]["projects"], r["projects"])
             continue
-        seen.add(sig)
+        seen[sig] = r
         unique.append(r)
     exact = total_in - len(unique)
     persons = sum(1 for r in unique if r["fields"].get("name"))
@@ -512,14 +526,15 @@ def build_data(db: Session, project_id) -> dict:
         for m in sorted(own, key=lambda r: (r["file"], r["tab"], r["row"])):
             f = m["fields"]
             if f.get("message") or f.get("status"):
-                msgs.append({"stage": "", "n": 0, "date": f.get("msg_date", ""), "status": f.get("status", ""),
+                msgs.append({"projects": m["projects"], "stage": "", "n": 0, "date": f.get("msg_date", ""), "status": f.get("status", ""),
                              "message": f.get("message", ""), "reply": "", "note": "", "file": m["file"], "tab": m["tab"], "row": m["row"]})
             for e in m["events"]:
                 sig = (e["n"], e["message"], e["date"], e["reply"])
                 if sig in seen_ev:  # the same step recorded again in another tab: one message, with its other place noted
                     seen_ev[sig].setdefault("also", []).append(f"{m['tab']} #{m['row']}")
+                    seen_ev[sig]["projects"] = _union(seen_ev[sig]["projects"], m["projects"])
                     continue
-                entry = {**e, "file": m["file"], "tab": m["tab"], "row": m["row"]}
+                entry = {**e, "projects": m["projects"], "file": m["file"], "tab": m["tab"], "row": m["row"]}
                 seen_ev[sig] = entry
                 msgs.append(entry)
         msgs.sort(key=lambda x: (0, x["n"], 0) if x["n"] else (1, x["date"] == "", x["date"]))  # the sequence first, then calls and meetings
@@ -527,10 +542,10 @@ def build_data(db: Session, project_id) -> dict:
             messages[pid] = msgs
         trace[pid] = [[m["file"], m["tab"], m["row"]] for m in sorted(members, key=lambda r: (r["file"], r["tab"], r["row"]))]
         out_rows.append({"id": pid, "complete": round(100 * filled(root, g) / top), "fields": merged_fields, "other": other,
-                         "msgs": msgs, "trace": trace[pid]})
+                         "msgs": msgs, "trace": trace[pid], "projects": _union(*(m["projects"] for m in members))})
 
     present = lambda key: any(r["fields"].get(key) for r in out_rows)
-    cols: list[dict] = [{"name": "ID", "group": ""}]
+    cols: list[dict] = [{"name": "ID", "group": ""}] + ([{"name": PROJECT_COLUMN, "group": ""}] if names else [])
     person_keys = [k for k, _ in PERSON if present(k)]
     firm_keys = [k for k, _ in FIRM if present(k)]
     cols += [{"name": LABEL[k], "group": "Person"} for k in person_keys]
@@ -543,7 +558,7 @@ def build_data(db: Session, project_id) -> dict:
     cols += [{"name": "Completeness %", "group": ""}, {"name": "Sources", "group": ""}]
     table = []
     for r in out_rows:
-        row = [r["id"]] + [r["fields"].get(k, "") for k in person_keys + firm_keys]
+        row = [r["id"]] + ([r["projects"]] if names else []) + [r["fields"].get(k, "") for k in person_keys + firm_keys]
         if has_msgs:
             m = r["msgs"]
             last = m[-1] if m else None
@@ -562,7 +577,7 @@ def build_data(db: Session, project_id) -> dict:
     stats = {"grain": grain, "rows_read": total_in, "exact_copies_removed": exact, "no_identity": nokey,
              "prospects": len(table), "merged_rows": len(usable) - len(groups) - attached_rows, "company_rows_attached": attached_rows,
              "kept_apart": apart, "ignored_values": ignored, "messages": sum(len(v) for v in messages.values())}
-    c_cols, c_rows, c_members = company_view(out_rows, other_names) if grain == "person" else ([], [], {})
+    c_cols, c_rows, c_members = company_view(out_rows, other_names, bool(names)) if grain == "person" else ([], [], {})
     stats["companies"] = len(c_rows)
     return {"columns": cols, "rows": table, "messages": messages, "trace": trace, "grain": grain,
             "company_columns": c_cols, "company_rows": c_rows, "company_members": c_members,
@@ -573,7 +588,7 @@ def build_data(db: Session, project_id) -> dict:
 ENGAGEMENT = ["Replied", "Messaged, no reply", "Not messaged", "No contacts yet"]
 
 
-def company_view(out_rows: list[dict], other_names: list[str]) -> tuple[list[dict], list[list[str]], dict[str, list[str]]]:
+def company_view(out_rows: list[dict], other_names: list[str], combined: bool = False) -> tuple[list[dict], list[list[str]], dict[str, list[str]]]:
     """The same data one row per company: its details, how many people DataHub knows there and how far the outreach got."""
     by: dict[str, list[dict]] = {}
     uf_keys: dict[str, int] = {}
@@ -623,10 +638,11 @@ def company_view(out_rows: list[dict], other_names: list[str]) -> tuple[list[dic
             for k, (h, v) in m["other"].items():
                 other.setdefault(k, v)
         names = [m["fields"].get("name") or m["fields"].get("person_li", "") for m in people]
-        built.append({"f": f, "other": other, "people": people, "contacted": len(contacted), "replied": len(replied), "state": state,
+        built.append({"projects": _union(*(m["projects"] for m in members)), "f": f, "other": other, "people": people, "contacted": len(contacted), "replied": len(replied), "state": state,
                       "messages": sum(len(m["msgs"]) for m in people), "names": names})
     built.sort(key=lambda b: (ENGAGEMENT.index(b["state"]), -len(b["people"]), norm(b["f"].get("company", ""))))
-    cols = [{"name": "ID", "group": ""}] + [{"name": LABEL[k], "group": "Firmographics"} for k in firm_keys]
+    cols = [{"name": "ID", "group": ""}] + ([{"name": PROJECT_COLUMN, "group": ""}] if combined else [])
+    cols += [{"name": LABEL[k], "group": "Firmographics"} for k in firm_keys]
     cols += [{"name": n, "group": "Outreach"} for n in ("Engagement", "Contacts", "Contacted", "Replied", "Messages")]
     cols += [{"name": "People", "group": "Person"}]
     o_names = [h for h in other_names if any(norm(h) in b["other"] for b in built)]
@@ -634,7 +650,7 @@ def company_view(out_rows: list[dict], other_names: list[str]) -> tuple[list[dic
     table, members_of = [], {}
     for n, b in enumerate(built, 1):
         cid = f"C{n:05d}"
-        row = [cid] + [b["f"].get(k, "") for k in firm_keys]
+        row = [cid] + ([b["projects"]] if combined else []) + [b["f"].get(k, "") for k in firm_keys]
         row += [b["state"], str(len(b["people"])), str(b["contacted"]), str(b["replied"]), str(b["messages"])]
         row += ["; ".join(b["names"][:6]) + (f" (+{len(b['names']) - 6} more)" if len(b["names"]) > 6 else "")]
         row += [b["other"].get(norm(h), "") for h in o_names]
@@ -750,7 +766,7 @@ VIEWS = {"people": "People", "companies": "Companies", "firmographics": "Firmogr
 
 def _firmographics(m: MasterSheet) -> tuple[list[dict], list[list[str]]]:
     """One row per company with its company details only."""
-    keep = [i for i, c in enumerate(m.company_columns) if c["group"] == "Firmographics"]
+    keep = [i for i, c in enumerate(m.company_columns) if c["group"] == "Firmographics" or c["name"] == PROJECT_COLUMN]
     keep.sort(key=lambda i: m.company_columns[i]["name"] != LABEL["company"])  # the company's name first
     return ([{"name": m.company_columns[i]["name"], "group": ""} for i in keep],
             [[r[i] for i in keep] for r in m.company_rows])
@@ -759,13 +775,13 @@ def _firmographics(m: MasterSheet) -> tuple[list[dict], list[list[str]]]:
 def _message_rows(m: MasterSheet) -> tuple[list[dict], list[list[str]]]:
     """One row per message, with who it went to."""
     ix = {c["name"]: i for i, c in enumerate(m.columns)}
-    names = ("ID", "Person", "Job title", "Company", "Stage", "Date", "Status", "Message", "Reply")
+    names = ("ID", PROJECT_COLUMN, "Person", "Job title", "Company", "Stage", "Date", "Status", "Message", "Reply")
     rows = []
     for r in m.rows:
         get = lambda n: (r[ix[n]] or "") if n in ix else ""
         who = get(LABEL["name"]) or get(LABEL.get("person_li", "")) or r[0]
         for x in m.messages.get(r[0], []):
-            rows.append([r[0], who, get(LABEL.get("title", "")), get(LABEL["company"]), x.get("stage") or "", x.get("date") or "",
+            rows.append([r[0], x.get("projects") or "", who, get(LABEL.get("title", "")), get(LABEL["company"]), x.get("stage") or "", x.get("date") or "",
                          x.get("status") or "", x.get("message") or "", x.get("reply") or ""])
     used = [i for i in range(len(names)) if any(r[i] for r in rows)]
     return [{"name": names[i], "group": ""} for i in used], [[r[i] for i in used] for r in rows]
@@ -789,10 +805,16 @@ def entry(m: MasterSheet, view: str = "people") -> dict:
             cols, rows = _message_rows(m)
         else:
             cols, rows = (m.company_columns, m.company_rows) if view == "companies" else (m.columns, m.rows)
+        # the project cell of a combined master holds a list: shown joined, but each project is filtered on its own
+        at = next((i for i, c in enumerate(cols) if c["name"] == PROJECT_COLUMN), None)
+        parts = [list(r[at] or []) for r in rows] if at is not None else []
         sheet = Sheet(VIEWS[view] if view != "people" else "Master", [c["name"] for c in cols],
-                      [(i + 1, [c if c is not None else "" for c in r]) for i, r in enumerate(rows)], [c["group"] for c in cols])
+                      [(i + 1, ["; ".join(c) if isinstance(c, list) else c if c is not None else "" for c in r])
+                       for i, r in enumerate(rows)], [c["group"] for c in cols])
         columns = records._describe(sheet)
-        _entries[key] = {"sheet": sheet, "tab": sheet.name, "others": [], "columns": columns, "activity": [], "virtual": {},
+        virtual = {} if at is None else {at: {"shown": [", ".join(x) for x in parts], "parts": parts,
+                                              "sets": [{norm(v) for v in x} for x in parts]}}
+        _entries[key] = {"sheet": sheet, "tab": sheet.name, "others": [], "columns": columns, "activity": [], "virtual": virtual,
                          "nums": {c["i"]: [cm._number(cells[c["i"]]) if cells[c["i"]] else None for _, cells in sheet.rows]
                                   for c in columns if c["kind"] == "number"}}
     return _entries[key]
@@ -805,13 +827,13 @@ def workbook(m: MasterSheet) -> bytes:
     ws.append([c["group"] for c in m.columns])
     ws.append([c["name"] for c in m.columns])
     for r in m.rows:
-        ws.append(r)
+        ws.append(["; ".join(c) if isinstance(c, list) else c for c in r])
     if m.company_rows:
         ws = wb.create_sheet("Companies")
         ws.append([c["group"] for c in m.company_columns])
         ws.append([c["name"] for c in m.company_columns])
         for r in m.company_rows:
-            ws.append(r)
+            ws.append(["; ".join(c) if isinstance(c, list) else c for c in r])
     ws = wb.create_sheet("Messages")
     ws.append(["ID", "Step", "Date", "Status", "Message", "Reply", "Note", "Source file", "Source tab", "Source row"])
     for pid, msgs in m.messages.items():
@@ -830,3 +852,67 @@ def workbook(m: MasterSheet) -> bytes:
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()
+
+
+# ---- several projects in one master ----
+# Built when someone asks for it and held in memory only: nothing about a combination is stored in the database.
+_combined: "dict[str, MasterSheet]" = {}
+_building: set = set()
+_failed: dict = {}
+MAX_COMBINED = 2
+
+
+def _combined_key(ids: list) -> str:
+    return "+".join(sorted(str(i) for i in ids))
+
+
+def _build_combined(db: Session, key: str, ids: list, names: dict, sig: str) -> None:
+    data = build_data(db, ids, names)
+    m = MasterSheet(project_id=key)  # never added to the session
+    m.built_at, m.signature, m.status, m.note = now(), sig, "ready", "; ".join(data["report"]["notes"])[:300]
+    m.grain, m.columns, m.rows, m.messages, m.trace, m.report = (data["grain"], data["columns"], data["rows"], data["messages"],
+                                                               data["trace"], data["report"])
+    m.company_columns, m.company_rows, m.company_members = data["company_columns"], data["company_rows"], data["company_members"]
+    with _lock:
+        _combined.pop(key, None)
+        _combined[key] = m
+        while len(_combined) > MAX_COMBINED:
+            _combined.pop(next(iter(_combined)))
+
+
+def _run_combined(key: str, ids: list, names: dict, sig: str) -> None:
+    from .db import SessionLocal
+    try:
+        with SessionLocal() as db:
+            _build_combined(db, key, ids, names, sig)
+        _failed.pop(key, None)
+    except Exception:
+        log.exception("building a combined master sheet failed")
+        _failed[key] = sig
+    finally:
+        with _lock:
+            _building.discard(key)
+
+
+def combined(db: Session, projects: list) -> tuple[MasterSheet | None, bool, bool]:
+    """The master of several projects: (the sheet if there is one, whether a newer one is being built, whether the
+    last try failed). While a changed one is being built the earlier one is still shown."""
+    ids = sorted((p.id for p in projects), key=str)
+    names = {p.id: p.name for p in projects}
+    sigs = signatures(db, ids)
+    sig = hashlib.sha256(repr([(str(i), names[i], sigs[i]) for i in ids]).encode()).hexdigest()
+    key = _combined_key(ids)
+    m = _combined.get(key)
+    if m is not None and m.signature == sig:
+        return m, False, False
+    if not get_settings().master_auto:  # tests: build right away
+        _build_combined(db, key, ids, names, sig)
+        return _combined[key], False, False
+    if _failed.get(key) == sig:
+        return m, False, True
+    with _lock:
+        start = key not in _building
+        _building.add(key)
+    if start:
+        threading.Thread(target=_run_combined, args=(key, ids, names, sig), daemon=True).start()
+    return m, True, False

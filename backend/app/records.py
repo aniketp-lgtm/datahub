@@ -310,6 +310,8 @@ def _dates(entry: dict, c: dict) -> list[list[date]]:
 def _cell_values(entry: dict, idx: int, c: dict) -> list[str]:
     """The entries of the values list that this row counts under. An empty string stands for (Blanks)."""
     v = entry["virtual"].get(c["i"])
+    if v and "parts" in v:
+        return v["parts"][idx] or [""]
     if v and "sets" in v:
         return [x for x in v["shown"][idx].split(", ") if x] or [""]
     if v and "dates" in v:
