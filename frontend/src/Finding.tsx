@@ -66,7 +66,7 @@ export default function FindingCard({ d, onDone, showProject }: { d: Finding; on
           </tbody>
         </table>{d.count > d.examples.length && <div className="small" style={{ marginTop: 6 }}>Showing {d.examples.length} of {d.count} records.</div>}</div>
       )}
-      {!sheet && <div className="row">{keepButton}{trashButtons}{!d.can_decide && !d.other?.can_edit && <span className="lock">The uploader or a project manager decides.</span>}</div>}
+      {!sheet && <div className="row">{keepButton}{d.kind === "similar_content" && trashButtons}{!d.can_decide && <span className="lock">The uploader or a project manager decides.</span>}</div>}
     </div>
   );
 }
