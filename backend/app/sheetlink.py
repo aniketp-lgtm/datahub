@@ -27,12 +27,13 @@ from sqlalchemy.orm import Session
 from .config import get_settings
 from .db import SessionLocal
 from .models import File, Project, SheetLink, now
-from .registers import GoogleSheets, RegisterError
+from .registers import GoogleSheets, RegisterError, reads_last_minute
 from .storage import get_storage
 
 log = logging.getLogger("datahub.sheetlink")
 MAX_ROWS, MAX_COLS, MAX_CELLS = 20_000, 200, 300_000
 FRESH_SECONDS = 8          # a copy younger than this is not fetched again
+AUTO_READS = 40            # automatic refreshes stop here each minute, leaving room for what people do
 QUIET_SECONDS = 30         # the checks (search, duplicates, model, contacts) run once edits pause this long
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
@@ -56,30 +57,40 @@ def _ref(tab: str, cell: str = "") -> str:
 class SheetClient(GoogleSheets):
     """The Google Sheets API calls a linked sheet needs."""
 
-    def _values(self, ranges: list[str], render: str) -> list[list[list]]:
-        got = self._call("GET", "/values:batchGet", params={"ranges": ranges, "valueRenderOption": render})
-        return [r.get("values", []) for r in got.get("valueRanges", [])]
+    def _grid(self, **params) -> dict:
+        """Title, tabs, shown values and formulas in one request (one read of Google's limit)."""
+        fields = ("properties.title,sheets(properties(title,sheetType),"
+                  "data(rowData(values(formattedValue,userEnteredValue(formulaValue)))))")
+        return self._call("GET", "", params={"fields": fields, **params})
 
     def read(self) -> tuple[str, list[dict]]:
         """The whole sheet: title, and per tab the values as shown plus which cells hold formulas."""
-        meta = self._call("GET", "", params={"fields": "properties.title,sheets.properties(title,sheetId)"})
-        names = [s["properties"]["title"] for s in meta["sheets"]]
-        shown = self._values([_ref(n) for n in names], "FORMATTED_VALUE")
-        typed = self._values([_ref(n) for n in names], "FORMULA")
+        got = self._grid()
         tabs = []
-        for name, values, raw in zip(names, shown, typed):
-            formulas = [[r, c] for r, row in enumerate(raw) for c, v in enumerate(row)
-                        if isinstance(v, str) and v.startswith("=")]
-            tabs.append({"title": name, "rows": values, "formulas": formulas})
-        return meta["properties"]["title"], tabs
+        for sheet in got["sheets"]:
+            if sheet["properties"].get("sheetType", "GRID") != "GRID":
+                continue                                        # a chart on its own tab has no cells
+            rows, formulas = [], []
+            for r, row in enumerate((sheet.get("data") or [{}])[0].get("rowData", [])):
+                line = []
+                for c, cell in enumerate(row.get("values", [])):
+                    line.append(cell.get("formattedValue", ""))
+                    if "formulaValue" in cell.get("userEnteredValue", {}):
+                        formulas.append([r, c])
+                while line and line[-1] == "":                  # formatted but empty cells are not data
+                    line.pop()
+                rows.append(line)
+            while rows and not rows[-1]:
+                rows.pop()
+            tabs.append({"title": sheet["properties"]["title"], "rows": rows, "formulas": formulas})
+        return got["properties"]["title"], tabs
 
     def cell(self, tab: str, row: int, col: int) -> tuple[str, bool]:
         """One cell as it is in Google right now: (value as shown, holds a formula)."""
-        ref = _ref(tab, a1(row, col))
-        shown = self._values([ref], "FORMATTED_VALUE")[0]
-        typed = self._values([ref], "FORMULA")[0]
-        raw = typed[0][0] if typed and typed[0] else ""
-        return (str(shown[0][0]) if shown and shown[0] else ""), isinstance(raw, str) and raw.startswith("=")
+        got = self._grid(ranges=_ref(tab, a1(row, col)))
+        rows = (got["sheets"][0].get("data") or [{}])[0].get("rowData", [])
+        cell = (rows[0].get("values") or [{}])[0] if rows else {}
+        return cell.get("formattedValue", ""), "formulaValue" in cell.get("userEnteredValue", {})
 
     def set_cell(self, tab: str, row: int, col: int, value: str) -> None:
         self._call("PUT", f"/values/{_ref(tab, a1(row, col))}", params={"valueInputOption": "USER_ENTERED"},
@@ -192,6 +203,8 @@ def lock(db: Session, file_id: uuid.UUID, wait: bool) -> SheetLink | None:
 
 
 def refresh_if_stale(db: Session, file_id: uuid.UUID, force: bool = False) -> None:
+    if not force and reads_last_minute() >= AUTO_READS:
+        return                             # the copy stays as it is; its "last checked" time says so
     link = lock(db, file_id, wait=False)
     if link is None:                       # someone is editing or refreshing right now
         return
@@ -224,6 +237,7 @@ def sync_all(at_once: bool = False) -> None:
     """The timer: every linked sheet is refreshed, then checked again if it changed."""
     with SessionLocal() as db:
         ids = list(db.scalars(select(SheetLink.file_id).join(File, File.id == SheetLink.file_id)
+                              .order_by(SheetLink.synced_at.asc().nulls_first())     # longest waiting first
                               .where(File.deleted_at.is_(None), File.project_id.in_(
                                   select(Project.id).where(Project.deleted_at.is_(None))))))
     if not get_settings().google_service_account_json and make_client is _real_make_client:

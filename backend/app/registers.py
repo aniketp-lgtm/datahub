@@ -4,6 +4,8 @@ Each sync rewrites the tabs in full from the database, so the sheet can never dr
 anything edited by hand is put right at the next sync. File contents are never written, only the registers.
 """
 import json
+import time
+from collections import deque
 import uuid
 from datetime import datetime
 
@@ -26,6 +28,17 @@ class RegisterError(Exception):
     pass
 
 
+# Google allows 60 reads a minute for the one account the whole site uses, so reads are counted.
+_reads: deque[float] = deque()
+
+
+def reads_last_minute() -> int:
+    cut = time.monotonic() - 60
+    while _reads and _reads[0] < cut:
+        _reads.popleft()
+    return len(_reads)
+
+
 class GoogleSheets:
     """The few Google Sheets API calls the registers need."""
 
@@ -40,6 +53,8 @@ class GoogleSheets:
         self.http, self.id, self.email = AuthorizedSession(creds), sheet_id, email
 
     def _call(self, method: str, path: str, **kw):
+        if method == "GET":
+            _reads.append(time.monotonic())
         try:
             r = self.http.request(method, f"{API}/{self.id}{path}", timeout=30, **kw)
         except Exception as exc:
