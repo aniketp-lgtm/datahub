@@ -142,7 +142,7 @@ def column_values(project_id: uuid.UUID, body: ValuesIn, user: User = Depends(cu
 
 # ---------------- saved filter views (each person's own) ----------------
 
-SCOPE = "^(people|companies|records)$"
+SCOPE = "^(people|companies|firmographics|messages|records)$"
 MAX_VIEWS = 30
 
 

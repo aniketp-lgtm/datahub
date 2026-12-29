@@ -417,3 +417,22 @@ def test_the_companies_view_is_one_row_per_company_even_with_two_spellings(w):
     assert d["total"] == 2
     r = w.pm.post(f"/api/projects/{w.p1}/master/search?view=companies", json={"q": "asha foods"}).json()["rows"]
     assert r[0]["cells"][cols["Contacts"]["i"]] == "3"
+
+
+def test_firmographics_and_messages_views(w):
+    w.upload(w.pm, name="a.xlsx", content=_workbook(sheet_b()))
+    meta = build(w)
+    base = f"/api/projects/{w.p1}/master"
+    for view, total in (("firmographics", meta["companies"]), ("messages", meta["messages"])):
+        d = w.pm.get(f"{base}?view={view}").json()
+        assert d["view"] == view and d["total"] == total
+        r = w.pm.post(f"{base}/search?view={view}", json={}).json()
+        assert r["total"] == total
+    d = w.pm.get(f"{base}?view=messages").json()
+    cols = {c["name"]: c["i"] for c in d["columns"]}
+    assert {"Person", "Company", "Date", "Status", "Message"} <= set(cols) and "Stage" not in cols   # an empty column is not shown
+    got = w.pm.post(f"{base}/search?view=messages",
+                    json={"filters": [{"col": cols["Person"], "op": "in", "values": ["Asha Rao"]}]}).json()
+    assert got["total"] == 3
+    assert "Company" in [c["name"] for c in w.pm.get(f"{base}?view=firmographics").json()["columns"]]
+    assert w.pm.put(f"/api/projects/{w.p1}/views", json={"scope": "firmographics", "name": "x", "state": {}}).status_code == 200

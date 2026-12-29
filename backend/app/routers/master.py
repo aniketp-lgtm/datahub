@@ -85,7 +85,7 @@ def projects(user: User = Depends(current_user), db: Session = Depends(get_db)):
 
 
 @router.get("/projects/{project_id}/master")
-def describe(project_id: uuid.UUID, view: str = Query(default="people", max_length=12), user: User = Depends(current_user),
+def describe(project_id: uuid.UUID, view: str = Query(default="people", max_length=20), user: User = Depends(current_user),
              db: Session = Depends(get_db)):
     project = perm.get_project(db, user, project_id)
     m = _light(db, project.id)
@@ -97,12 +97,12 @@ def describe(project_id: uuid.UUID, view: str = Query(default="people", max_leng
     if m is not None:
         e = lib.entry(m, view)
         out.update(file={"id": project.id, "name": f"Master sheet · {project.name}"}, columns=records.typed_columns(e),
-                   total=len(e["sheet"].rows), view="companies" if e["tab"] == "Companies" else "people")
+                   total=len(e["sheet"].rows), view=e["tab"].lower() if e["tab"] in lib.VIEWS.values() else "people")
     return out
 
 
 @router.post("/projects/{project_id}/master/search")
-def search(project_id: uuid.UUID, body: SearchIn, view: str = Query(default="people", max_length=12),
+def search(project_id: uuid.UUID, body: SearchIn, view: str = Query(default="people", max_length=20),
            user: User = Depends(current_user), db: Session = Depends(get_db)):
     project = perm.get_project(db, user, project_id)
     m = _light(db, project.id)
@@ -114,7 +114,7 @@ def search(project_id: uuid.UUID, body: SearchIn, view: str = Query(default="peo
 
 
 @router.post("/projects/{project_id}/master/values")
-def column_values(project_id: uuid.UUID, body: ValuesIn, view: str = Query(default="people", max_length=12),
+def column_values(project_id: uuid.UUID, body: ValuesIn, view: str = Query(default="people", max_length=20),
                   user: User = Depends(current_user), db: Session = Depends(get_db)):
     project = perm.get_project(db, user, project_id)
     m = _light(db, project.id)

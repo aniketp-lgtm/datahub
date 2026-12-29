@@ -745,16 +745,51 @@ def _run(project_id) -> None:
 _entries: dict = {}
 
 
+VIEWS = {"people": "People", "companies": "Companies", "firmographics": "Firmographics", "messages": "Messages"}
+
+
+def _firmographics(m: MasterSheet) -> tuple[list[dict], list[list[str]]]:
+    """One row per company with its company details only."""
+    keep = [i for i, c in enumerate(m.company_columns) if c["group"] == "Firmographics"]
+    keep.sort(key=lambda i: m.company_columns[i]["name"] != LABEL["company"])  # the company's name first
+    return ([{"name": m.company_columns[i]["name"], "group": ""} for i in keep],
+            [[r[i] for i in keep] for r in m.company_rows])
+
+
+def _message_rows(m: MasterSheet) -> tuple[list[dict], list[list[str]]]:
+    """One row per message, with who it went to."""
+    ix = {c["name"]: i for i, c in enumerate(m.columns)}
+    names = ("Person", "Job title", "Company", "Stage", "Date", "Status", "Message", "Reply")
+    rows = []
+    for r in m.rows:
+        get = lambda n: (r[ix[n]] or "") if n in ix else ""
+        who = get(LABEL["name"]) or get(LABEL.get("person_li", "")) or r[0]
+        for x in m.messages.get(r[0], []):
+            rows.append([who, get(LABEL.get("title", "")), get(LABEL["company"]), x.get("stage") or "", x.get("date") or "",
+                         x.get("status") or "", x.get("message") or "", x.get("reply") or ""])
+    used = [i for i in range(len(names)) if any(r[i] for r in rows)]
+    return [{"name": names[i], "group": ""} for i in used], [[r[i] for i in used] for r in rows]
+
+
 def entry(m: MasterSheet, view: str = "people") -> dict:
-    """The master as a searchable table (the same shape the project search page uses). `view` "companies": one row per company."""
+    """The master as a searchable table (the same shape the project search page uses). `view`: one row per person
+    ("people"), per company ("companies", or "firmographics" for the company details alone) or per message ("messages")."""
     from . import records
-    companies_view = view == "companies" and (m.report or {}).get("stats", {}).get("companies", 0) > 0  # without reading the big columns
-    key = (m.project_id, m.built_at.isoformat(), companies_view)
+    stats = (m.report or {}).get("stats", {})  # without reading the big columns
+    needs = {"companies": "companies", "firmographics": "companies", "messages": "messages"}
+    if view not in needs or not stats.get(needs[view], 0):
+        view = "people"
+    key = (m.project_id, m.built_at.isoformat(), view)
     if key not in _entries:
         if len(_entries) > 8:
             _entries.clear()
-        cols, rows = (m.company_columns, m.company_rows) if companies_view else (m.columns, m.rows)
-        sheet = Sheet("Companies" if companies_view else "Master", [c["name"] for c in cols],
+        if view == "firmographics":
+            cols, rows = _firmographics(m)
+        elif view == "messages":
+            cols, rows = _message_rows(m)
+        else:
+            cols, rows = (m.company_columns, m.company_rows) if view == "companies" else (m.columns, m.rows)
+        sheet = Sheet(VIEWS[view] if view != "people" else "Master", [c["name"] for c in cols],
                       [(i + 1, [c if c is not None else "" for c in r]) for i, r in enumerate(rows)], [c["group"] for c in cols])
         columns = records._describe(sheet)
         _entries[key] = {"sheet": sheet, "tab": sheet.name, "others": [], "columns": columns, "activity": [], "virtual": {},

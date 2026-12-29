@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { api, ApiError, day } from "../api";
 import { Status, useApp, useLoad } from "../ctx";
-import { Info, RecordsPanel } from "./Records";
+import { Info, MasterView, RecordsPanel } from "./Records";
 
 type Entry = { id: string; name: string; built: boolean; stale: boolean; spreadsheets: number; prospects: number; built_at: string | null; can_rebuild: boolean };
 
@@ -30,7 +30,7 @@ export default function MasterSheets() {
   const [info, setInfo] = useState<Info | null>(null);
   const [key, setKey] = useState(0);
   const [showMap, setShowMap] = useState(false);
-  const [view, setView] = useState<"people" | "companies">("people");
+  const [view, setView] = useState<MasterView>("people");
   useEffect(() => { if (!pid && list.data?.length) setPid(list.data.some((e) => e.id === wanted) ? wanted! : list.data[0].id); }, [list.data, pid, wanted]);
   const cur = list.data?.find((e) => e.id === pid);
   const m = info?.master;
@@ -126,10 +126,12 @@ export default function MasterSheets() {
         </div>
       )}
 
-      {m?.built && m.companies > 0 && (
+      {m?.built && (m.companies > 0 || m.messages > 0) && (
         <div className="seg" style={{ alignSelf: "flex-start" }}>
           <button className={view === "people" ? "on" : ""} onClick={() => setView("people")}>People ({m.prospects.toLocaleString()})</button>
-          <button className={view === "companies" ? "on" : ""} onClick={() => setView("companies")}>Companies ({m.companies.toLocaleString()})</button>
+          {m.companies > 0 && <button className={view === "companies" ? "on" : ""} onClick={() => setView("companies")}>Companies ({m.companies.toLocaleString()})</button>}
+          {m.companies > 0 && <button className={view === "firmographics" ? "on" : ""} onClick={() => setView("firmographics")}>Firmographics ({m.companies.toLocaleString()})</button>}
+          {m.messages > 0 && <button className={view === "messages" ? "on" : ""} onClick={() => setView("messages")}>Messages ({m.messages.toLocaleString()})</button>}
         </div>
       )}
 

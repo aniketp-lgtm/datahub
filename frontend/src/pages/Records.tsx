@@ -30,8 +30,10 @@ export default function Records() {
   return <RecordsPanel projectId={projectId!} mode="records" />;
 }
 
+export type MasterView = "people" | "companies" | "firmographics" | "messages";
+
 /** The searchable table. `mode` "master" shows the project's master sheet (merged, view-only) instead of one of its spreadsheets. */
-export function RecordsPanel({ projectId, mode, view = "people", onLoaded }: { projectId: string; mode: "records" | "master"; view?: "people" | "companies"; onLoaded?: (d: Info) => void }) {
+export function RecordsPanel({ projectId, mode, view = "people", onLoaded }: { projectId: string; mode: "records" | "master"; view?: MasterView; onLoaded?: (d: Info) => void }) {
   const { toast } = useApp();
   const master = mode === "master";
   const base = `/projects/${projectId}/${master ? "master" : "records"}`;
@@ -86,7 +88,9 @@ export function RecordsPanel({ projectId, mode, view = "people", onLoaded }: { p
   const filtered = new Set(filters.map((f) => f.col));
   const pick = (g: string, n: number) => cols.filter((c) => c.group === g && c.filled > 0).slice(0, n);  // in the master the main columns are always shown, as long as something is in them
   const firstColumns = master
-    ? view === "companies"
+    ? view === "firmographics" || view === "messages"
+      ? cols
+      : view === "companies"
       ? [...cols.filter((c) => c.name === "ID"), ...pick("Firmographics", 4), ...cols.filter((c) => c.group === "Outreach")]
       : [...cols.filter((c) => c.name === "ID"), ...pick("Person", 3), ...pick("Firmographics", 3), ...cols.filter((c) => ["Messages", "Replies", "Latest status", "Completeness %"].includes(c.name))]
     : cols.filter((c) => !c.activity && c.filled >= 0.3).slice(0, 8);
@@ -266,7 +270,7 @@ export function RecordsPanel({ projectId, mode, view = "people", onLoaded }: { p
       <dialog ref={dlg} className="dlg" style={{ width: "min(560px, calc(100vw - 32px))" }} onClose={() => setShown(null)}>
         {shown && (
           <form method="dialog">
-            <div className="row between"><h2 style={{ margin: 0 }}>{master ? (view === "companies" ? shown.cells[1] || shown.cells[0] : shown.cells[0]) : `Row ${shown.row}`}</h2><button className="btn sm" value="close">Close</button></div>
+            <div className="row between"><h2 style={{ margin: 0 }}>{master ? (view === "companies" ? shown.cells[1] || shown.cells[0] : shown.cells[0] || `Row ${shown.row}`) : `Row ${shown.row}`}</h2><button className="btn sm" value="close">Close</button></div>
             <div className="scroll" style={{ maxHeight: "60vh" }}>
               <table><tbody>
                 {cols.filter((c) => shown.cells[c.i]).map((c) => <tr key={c.i}><th scope="row" style={{ width: "40%" }}>{c.name}{c.group && <div className="small">{c.group}</div>}</th><td style={{ wordBreak: "break-word" }}><Hl text={shown.cells[c.i]} words={wordsFor(c.i)} /></td></tr>)}
