@@ -32,10 +32,10 @@ export default function FileDetail() {
   };
 
   useEffect(() => {
-    if (d?.status !== "processing") return;
-    const t = window.setInterval(file.reload, 3000);
-    return () => window.clearInterval(t);
-  }, [d?.status, file.reload]);
+    if (d?.status !== "processing" || file.loading) return; // ask again only after the last answer arrived
+    const t = window.setTimeout(file.reload, 3000);
+    return () => window.clearTimeout(t);
+  }, [d?.status, file.loading, file.reload]);
 
   if (!d) return file.error ? <div className="card empty">This file was not found, or you do not have access to it. <Link to="/files">Back to files</Link></div> : <Status error="" loading />;
 

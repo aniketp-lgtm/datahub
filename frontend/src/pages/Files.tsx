@@ -102,13 +102,14 @@ export default function Files() {
     () => api("/files" + query({ project_id: projectId, folder: folderParam, q: f.q, type: f.type, uploader_id: f.uploader_id, tag: f.tag, date_from: f.date_from, date_to: f.date_to, min_size, max_size, sort: f.sort, order: f.order, page })),
     [projectId, f, page, folderParam]
   );
-  // While something is still processing, check again every few seconds.
+  // While something is still processing, check again a few seconds after each answer. (Not on a fixed timer: on a busy
+  // server an answer can take longer than that, and asking again would throw the late answer away every time.)
   const processing = (list.data?.items ?? []).some((i) => i.status === "processing");
   useEffect(() => {
-    if (!processing) return;
-    const t = window.setInterval(list.reload, 3000);
-    return () => window.clearInterval(t);
-  }, [processing, list.reload]);
+    if (!processing || list.loading) return;
+    const t = window.setTimeout(list.reload, 3000);
+    return () => window.clearTimeout(t);
+  }, [processing, list.loading, list.reload]);
 
   const set = (patch: Partial<typeof blank>) => { setF({ ...f, ...patch }); setPage(1); };
   const filtered = JSON.stringify({ ...f, sort: "", order: "" }) !== JSON.stringify({ ...blank, sort: "", order: "" });
