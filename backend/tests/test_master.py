@@ -434,5 +434,7 @@ def test_firmographics_and_messages_views(w):
     got = w.pm.post(f"{base}/search?view=messages",
                     json={"filters": [{"col": cols["Person"], "op": "in", "values": ["Asha Rao"]}]}).json()
     assert got["total"] == 3
+    pid = got["rows"][0]["cells"][cols["ID"]]                                          # a row leads to the whole conversation
+    assert len(w.pm.get(f"{base}/messages?prospect={pid}").json()["messages"]) == 3
     assert "Company" in [c["name"] for c in w.pm.get(f"{base}?view=firmographics").json()["columns"]]
     assert w.pm.put(f"/api/projects/{w.p1}/views", json={"scope": "firmographics", "name": "x", "state": {}}).status_code == 200

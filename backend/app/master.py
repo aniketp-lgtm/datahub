@@ -759,13 +759,13 @@ def _firmographics(m: MasterSheet) -> tuple[list[dict], list[list[str]]]:
 def _message_rows(m: MasterSheet) -> tuple[list[dict], list[list[str]]]:
     """One row per message, with who it went to."""
     ix = {c["name"]: i for i, c in enumerate(m.columns)}
-    names = ("Person", "Job title", "Company", "Stage", "Date", "Status", "Message", "Reply")
+    names = ("ID", "Person", "Job title", "Company", "Stage", "Date", "Status", "Message", "Reply")
     rows = []
     for r in m.rows:
         get = lambda n: (r[ix[n]] or "") if n in ix else ""
         who = get(LABEL["name"]) or get(LABEL.get("person_li", "")) or r[0]
         for x in m.messages.get(r[0], []):
-            rows.append([who, get(LABEL.get("title", "")), get(LABEL["company"]), x.get("stage") or "", x.get("date") or "",
+            rows.append([r[0], who, get(LABEL.get("title", "")), get(LABEL["company"]), x.get("stage") or "", x.get("date") or "",
                          x.get("status") or "", x.get("message") or "", x.get("reply") or ""])
     used = [i for i in range(len(names)) if any(r[i] for r in rows)]
     return [{"name": names[i], "group": ""} for i in used], [[r[i] for i in used] for r in rows]

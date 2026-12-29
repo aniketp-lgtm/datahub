@@ -270,10 +270,10 @@ export function RecordsPanel({ projectId, mode, view = "people", onLoaded }: { p
       <dialog ref={dlg} className="dlg" style={{ width: "min(560px, calc(100vw - 32px))" }} onClose={() => setShown(null)}>
         {shown && (
           <form method="dialog">
-            <div className="row between"><h2 style={{ margin: 0 }}>{master ? (view === "companies" ? shown.cells[1] || shown.cells[0] : shown.cells[0] || `Row ${shown.row}`) : `Row ${shown.row}`}</h2><button className="btn sm" value="close">Close</button></div>
+            <div className="row between"><h2 style={{ margin: 0 }}>{master ? (view === "companies" || view === "messages" ? shown.cells[1] || shown.cells[0] : shown.cells[0] || `Row ${shown.row}`) : `Row ${shown.row}`}</h2><button className="btn sm" value="close">Close</button></div>
             <div className="scroll" style={{ maxHeight: "60vh" }}>
               <table><tbody>
-                {cols.filter((c) => shown.cells[c.i]).map((c) => <tr key={c.i}><th scope="row" style={{ width: "40%" }}>{c.name}{c.group && <div className="small">{c.group}</div>}</th><td style={{ wordBreak: "break-word" }}><Hl text={shown.cells[c.i]} words={wordsFor(c.i)} /></td></tr>)}
+                {cols.filter((c) => shown.cells[c.i] && !(view === "messages" && ["Stage", "Date", "Status", "Message", "Reply"].includes(c.name))).map((c) => <tr key={c.i}><th scope="row" style={{ width: "40%" }}>{c.name}{c.group && <div className="small">{c.group}</div>}</th><td style={{ wordBreak: "break-word" }}><Hl text={shown.cells[c.i]} words={wordsFor(c.i)} /></td></tr>)}
               </tbody></table>
               {master && people && (
                 <div className="stack" style={{ gap: 6, marginTop: 14 }}>
@@ -289,7 +289,7 @@ export function RecordsPanel({ projectId, mode, view = "people", onLoaded }: { p
               )}
               {master && thread && (
                 <div className="stack" style={{ gap: 8, marginTop: 14 }}>
-                  <strong>{thread.messages.length} {thread.messages.length === 1 ? "message" : "messages"}</strong>
+                  <strong>{view === "messages" ? "Whole conversation: " : ""}{thread.messages.length} {thread.messages.length === 1 ? "message" : "messages"}</strong>
                   {thread.messages.map((m, i) => (
                     <div key={i} className="card pad" style={{ padding: "8px 12px" }}>
                       <div className="small">{[m.stage, m.date || "no date", m.status, m.note && `connection: ${m.note}`, `${m.file} › ${m.tab} #${m.row}`, m.also?.length ? `also in ${m.also.join(", ")}` : ""].filter(Boolean).join(" · ")}</div>
