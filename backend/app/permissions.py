@@ -7,7 +7,7 @@ At level 0 the project is reported as "not found", so its existence is not confi
 import uuid
 
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from .models import GroupManager, Project, ProjectAccess, User
@@ -35,7 +35,7 @@ def grant_of(db: Session, user_id: uuid.UUID, project_id: uuid.UUID) -> ProjectA
 
 
 def level(db: Session, user: User, project: Project) -> int:
-    if not user.is_active:
+    if not user.is_active or project.deleted_at is not None:  # in the trash: gone for everyone until restored
         return NONE
     if user.system_role == "admin":
         return ADMIN
@@ -74,29 +74,30 @@ def get_project(db: Session, user: User, project_id: uuid.UUID, minimum: int = M
     return project
 
 
+def live_project_ids():
+    """Every project that is not in the trash."""
+    return select(Project.id).where(Project.deleted_at.is_(None))
+
+
 def visible_project_ids(db: Session, user: User):
     """A selectable of project ids the user can see, for use inside other queries."""
     if user.system_role == "admin":
-        return select(Project.id)
-    granted = select(ProjectAccess.project_id).where(ProjectAccess.user_id == user.id)
+        return live_project_ids()
+    wanted = Project.id.in_(select(ProjectAccess.project_id).where(ProjectAccess.user_id == user.id))
     if user.system_role == "manager":
-        managed = select(Project.id).join(GroupManager, GroupManager.group_id == Project.group_id).where(
-            GroupManager.user_id == user.id)
-        return granted.union(managed)
-    return granted
+        wanted = or_(wanted, Project.group_id.in_(select(GroupManager.group_id).where(GroupManager.user_id == user.id)))
+    return live_project_ids().where(wanted)
 
 
 def managed_project_ids(db: Session, user: User):
     """Project ids where the user is level 2 or above."""
     if user.system_role == "admin":
-        return select(Project.id)
-    pm = select(ProjectAccess.project_id).where(ProjectAccess.user_id == user.id,
-                                                ProjectAccess.level == "project_manager")
+        return live_project_ids()
+    wanted = Project.id.in_(select(ProjectAccess.project_id).where(ProjectAccess.user_id == user.id,
+                                                                   ProjectAccess.level == "project_manager"))
     if user.system_role == "manager":
-        managed = select(Project.id).join(GroupManager, GroupManager.group_id == Project.group_id).where(
-            GroupManager.user_id == user.id)
-        return pm.union(managed)
-    return pm
+        wanted = or_(wanted, Project.group_id.in_(select(GroupManager.group_id).where(GroupManager.user_id == user.id)))
+    return live_project_ids().where(wanted)
 
 
 def allowed_grant_levels(actor_level: int) -> tuple[str, ...]:

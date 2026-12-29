@@ -25,7 +25,7 @@ from sqlalchemy.orm import Session
 
 from .config import get_settings
 from .db import SessionLocal
-from .models import File, SheetLink, now
+from .models import File, Project, SheetLink, now
 from .registers import GoogleSheets, RegisterError
 from .storage import get_storage
 
@@ -207,7 +207,8 @@ def sync_all(at_once: bool = False) -> None:
     """The timer: every linked sheet is refreshed, then checked again if it changed."""
     with SessionLocal() as db:
         ids = list(db.scalars(select(SheetLink.file_id).join(File, File.id == SheetLink.file_id)
-                              .where(File.deleted_at.is_(None))))
+                              .where(File.deleted_at.is_(None), File.project_id.in_(
+                                  select(Project.id).where(Project.deleted_at.is_(None))))))
     if not get_settings().google_service_account_json and make_client is _real_make_client:
         return
     for file_id in ids:

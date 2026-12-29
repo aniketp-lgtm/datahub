@@ -103,7 +103,8 @@ def _mine_sql(db: Session, user: User):
         parts.append(and_(DownloadItem.stage == "manager", DownloadRequest.project_id.in_(mg)))
     if user.system_role == "admin":
         parts.append(DownloadItem.stage == "admin")
-    return and_(DownloadItem.state == "pending", DownloadRequest.user_id != user.id, or_(*parts))
+    return and_(DownloadItem.state == "pending", DownloadRequest.user_id != user.id,
+                DownloadRequest.project_id.in_(perm.live_project_ids()), or_(*parts))
 
 
 @router.get("/download-requests")

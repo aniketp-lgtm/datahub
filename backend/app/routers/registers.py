@@ -28,9 +28,9 @@ def list_registers(admin: User = Depends(require_admin), db: Session = Depends(g
     rows = db.scalars(select(Register)).all()
     return {"google_ready": service_account_email() is not None, "service_account_email": service_account_email(),
             "company": next((_out(r) for r in rows if r.project_id is None), None),
-            "projects": sorted((_out(r) for r in rows if r.project_id), key=lambda r: r["project"]["name"].lower()),
+            "projects": sorted((_out(r) for r in rows if r.project_id and r.project.deleted_at is None), key=lambda r: r["project"]["name"].lower()),
             "all_projects": [{"id": p.id, "name": p.name} for p in db.scalars(
-                select(Project).order_by(func.lower(Project.name)))]}
+                select(Project).where(Project.deleted_at.is_(None)).order_by(func.lower(Project.name)))]}
 
 
 @router.put("")

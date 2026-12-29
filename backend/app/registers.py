@@ -82,9 +82,10 @@ def _t(d: datetime | None) -> str:
 def build_tabs(db: Session, project_id: uuid.UUID | None) -> dict[str, list[list]]:
     """The four registers, for the whole company or for one project."""
     in_scope = (lambda col: col == project_id) if project_id else (lambda col: True)
-    projects = db.scalars(select(Project).where(in_scope(Project.id)).order_by(func.lower(Project.name))).all()
+    projects = db.scalars(select(Project).where(in_scope(Project.id), Project.deleted_at.is_(None)).order_by(func.lower(Project.name))).all()
     users = {u.id: u for u in db.scalars(select(User))}
     name = lambda uid: users[uid].name if uid in users else ""
+    live = select(Project.id).where(Project.deleted_at.is_(None))
     counts = dict(db.execute(select(File.project_id, func.count()).where(File.deleted_at.is_(None))
                              .group_by(File.project_id)).all())
     grants = db.scalars(select(ProjectAccess).where(in_scope(ProjectAccess.project_id))).all()
@@ -120,7 +121,8 @@ def build_tabs(db: Session, project_id: uuid.UUID | None) -> dict[str, list[list
     pname = {p.id: p.name for p in projects}
     t_files = [["Project", "Folder", "File", "Type", "Size (bytes)", "Version", "Status", "Uploaded by",
                 "Uploaded on", "Last modified", "Tags"]]
-    for f in db.scalars(select(File).where(File.deleted_at.is_(None), in_scope(File.project_id))
+    for f in db.scalars(select(File).where(File.deleted_at.is_(None), in_scope(File.project_id),
+                                                File.project_id.in_(live))
                         .order_by(File.uploaded_at.desc()).limit(MAX_FILES)):
         t_files.append([pname.get(f.project_id, ""), path(f.folder_id), f.name, f.file_type, f.size_bytes,
                         f.current_version, f.status, name(f.uploaded_by), _t(f.uploaded_at), _t(f.updated_at),
@@ -164,4 +166,5 @@ def sync_pending(everything: bool = False) -> None:
     with SessionLocal() as db:
         q = select(Register) if everything else select(Register).where(Register.dirty.is_(True))
         for reg in db.scalars(q).all():
-            sync(db, reg)
+            if reg.project is None or reg.project.deleted_at is None:  # a project in the trash is left as it was
+                sync(db, reg)

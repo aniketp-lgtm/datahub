@@ -7,12 +7,12 @@ from datetime import timedelta
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
 from . import audit
 from .config import get_settings
 from .db import SessionLocal
-from .models import File, Folder, User, now
+from .models import File, Folder, Project, User, now
 from .routers import access, admin, settings as settings_router, privacy as privacy_router, audit as audit_router, auth, contacts, dashboard, downloads, duplicates, explorer, files, folders, notifications, projects, registers, sheets, searches, records, master
 from .security import hash_password
 
@@ -45,6 +45,14 @@ def empty_old_trash() -> None:
         for fo in db.scalars(select(Folder).where(Folder.deleted_at < cutoff)):
             if db.get(Folder, fo.id) is not None:  # folders inside an earlier one are already gone
                 db.delete(fo)
+        db.flush()
+        for p in list(db.scalars(select(Project).where(Project.deleted_at < cutoff))):
+            for f in db.scalars(select(File).where(File.project_id == p.id)):
+                files.purge(db, f, None)
+            db.flush()
+            audit.log(db, None, "Project permanently deleted", detail=p.name)
+            db.flush()
+            db.execute(delete(Project).where(Project.id == p.id))  # access, folders, pins and master sheet go with it
         db.commit()
 
 

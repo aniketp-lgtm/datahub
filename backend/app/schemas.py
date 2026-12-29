@@ -46,6 +46,10 @@ class ProjectUpdate(BaseModel):
     archived: bool | None = None
 
 
+class ProjectDelete(BaseModel):
+    confirm: str = Field(max_length=200)
+
+
 class GrantIn(BaseModel):
     level: Literal["view", "upload", "project_manager"]
 

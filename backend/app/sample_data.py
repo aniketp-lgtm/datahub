@@ -278,7 +278,7 @@ def load(db: Session, admin: User, reset: bool = False) -> dict:
             db.add(GroupManager(user_id=u[who].id, group_id=groups[group].id))
 
     def project(name, description, group, creator):
-        if db.scalar(select(Project).where(Project.group_id == groups[group].id, Project.name == name)):
+        if db.scalar(select(Project).where(Project.group_id == groups[group].id, Project.name == name, Project.deleted_at.is_(None))):
             raise HTTPException(409, f"A project called “{name}” already exists. Rename it and try again.")
         p = Project(name=name, description=description, group_id=groups[group].id, created_by=creator.id)
         db.add(p)

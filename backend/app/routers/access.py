@@ -126,7 +126,7 @@ def revoke_access(project_id: uuid.UUID, user_id: uuid.UUID, user: User = Depend
 @router.post("/access-requests", status_code=201)
 def request_access(body: AccessRequestIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
     project = db.get(Project, body.project_id)
-    if project is None or project.archived:
+    if project is None or project.archived or project.deleted_at is not None:
         raise HTTPException(404, "Not found")
     if perm.level(db, user, project) > perm.NONE:
         raise HTTPException(409, "You already have access to this project")
@@ -158,7 +158,7 @@ def list_requests(user: User = Depends(current_user), db: Session = Depends(get_
                 "created_at": r.created_at,
                 "user": {"id": u.id, "name": u.name, "email": u.email, "department": u.department}}
     base = select(AccessRequest, Project, User).join(Project, Project.id == AccessRequest.project_id).join(
-        User, User.id == AccessRequest.user_id).order_by(AccessRequest.created_at.desc())
+        User, User.id == AccessRequest.user_id).where(Project.deleted_at.is_(None)).order_by(AccessRequest.created_at.desc())
     to_decide = db.execute(base.where(AccessRequest.status == "pending",
                                       AccessRequest.project_id.in_(perm.managed_project_ids(db, user)),
                                       AccessRequest.user_id != user.id)).all()

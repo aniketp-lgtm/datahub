@@ -213,7 +213,7 @@ def my_access(user: User = Depends(current_user), db: Session = Depends(get_db))
                                                            else "Manager of this project's group"),
                     "can": _can(db, user, p)})
     reqs = db.execute(select(AccessRequest, Project).join(Project, Project.id == AccessRequest.project_id)
-                      .where(AccessRequest.user_id == user.id).order_by(AccessRequest.created_at.desc()).limit(20)).all()
+                      .where(AccessRequest.user_id == user.id, Project.deleted_at.is_(None)).order_by(AccessRequest.created_at.desc()).limit(20)).all()
     return {"role": ROLE_WORDS[user.system_role], "is_project_manager": user_out(db, user)["is_project_manager"],
             "status": "Active", "department": user.department, "created_at": user.created_at,
             "projects": out,

@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { api, ApiError, day } from "../api";
 import { Status, useApp, useLoad } from "../ctx";
 import { Info, RecordsPanel } from "./Records";
@@ -23,13 +24,14 @@ function Picker({ value, fields, disabled, onPick }: { value: string; fields: Fl
 export default function MasterSheets() {
   const { toast, me } = useApp();
   const list = useLoad<Entry[]>(() => api("/master/projects"), []);
+  const wanted = useSearchParams()[0].get("project"); // set when someone comes here from a project's menu
   const [pid, setPid] = useState("");
   const [busy, setBusy] = useState(false);
   const [info, setInfo] = useState<Info | null>(null);
   const [key, setKey] = useState(0);
   const [showMap, setShowMap] = useState(false);
   const [view, setView] = useState<"people" | "companies">("people");
-  useEffect(() => { if (!pid && list.data?.length) setPid(list.data[0].id); }, [list.data, pid]);
+  useEffect(() => { if (!pid && list.data?.length) setPid(list.data.some((e) => e.id === wanted) ? wanted! : list.data[0].id); }, [list.data, pid, wanted]);
   const cur = list.data?.find((e) => e.id === pid);
   const m = info?.master;
 
@@ -68,6 +70,8 @@ export default function MasterSheets() {
           {list.data.map((e) => <option key={e.id} value={e.id}>{e.name}{e.built ? ` (${e.prospects.toLocaleString()})` : " (building…)"}</option>)}
         </select>
       </div>
+
+      {wanted && !list.data.some((e) => e.id === wanted) && <div className="banner">That project has no spreadsheet yet, so it has no master sheet. Another project is shown.</div>}
 
       {m && (
         <div className="card pad stack" style={{ gap: 8 }}>

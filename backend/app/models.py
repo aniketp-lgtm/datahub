@@ -82,8 +82,19 @@ class Project(Base):
     archived: Mapped[bool] = mapped_column(Boolean, default=False)
     created_by: Mapped[uuid.UUID] = fk("users.id")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    # A deleted project sits in the trash: nobody can reach it or anything in it, and an administrator can restore it.
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    deleted_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"))
     group: Mapped[ProjectGroup] = relationship()
-    __table_args__ = (UniqueConstraint("group_id", "name", name="uq_projects_group_name"),)
+    __table_args__ = (Index("uq_projects_group_name", "group_id", "name", unique=True,
+                            postgresql_where=text("deleted_at IS NULL")),)
+
+
+class ProjectPin(Base):
+    """A project a person keeps at the top of their own list."""
+    __tablename__ = "project_pins"
+    user_id: Mapped[uuid.UUID] = fk("users.id", primary_key=True, ondelete="CASCADE")
+    project_id: Mapped[uuid.UUID] = fk("projects.id", primary_key=True, ondelete="CASCADE")
 
 
 class ProjectAccess(Base):

@@ -3,7 +3,7 @@ import { api, day, FileRow, size } from "../api";
 import { Status, TypeTag, useApp, useLoad } from "../ctx";
 
 export default function Trash() {
-  const { toast, confirm } = useApp();
+  const { toast, confirm, me } = useApp();
   const trash = useLoad<{ items: FileRow[]; folders: { id: string; name: string; project: { id: string; name: string }; location: string; deleted_at: string; deleted_by: string; files: number; folders: number; purge_after: string }[]; trash_days: number; can_purge: boolean }>(() => api("/trash"), []);
   const act = async (fn: () => Promise<any>, ok: string) => {
     try { await fn(); toast(ok); trash.reload(); } catch (err: any) { toast(err.message); }
@@ -14,6 +14,7 @@ export default function Trash() {
         <h1>Trash</h1>
         <div className="sub">Deleted files and folders stay here for {trash.data?.trash_days ?? 30} days and can be restored. Only an administrator can delete a file permanently.</div>
       </div>
+      {me.system_role === "admin" && <DeletedProjects />}
       <Status error={trash.error} loading={trash.loading && !trash.data} />
       {trash.data && (
         <div className="card scroll">
@@ -61,5 +62,38 @@ export default function Trash() {
         </div>
       )}
     </>
+  );
+}
+
+type Gone = { id: string; name: string; group: string; files: number; deleted_at: string; deleted_by: string; purge_after: string };
+
+/** Whole projects in the trash. Shown to administrators only, and only when there are any. */
+function DeletedProjects() {
+  const { toast } = useApp();
+  const list = useLoad<Gone[]>(() => api("/projects/deleted"), []);
+  if (!list.data?.length) return null;
+  const restore = async (p: Gone) => {
+    try { await api(`/projects/${p.id}/restore`, { method: "POST" }); toast(`${p.name} restored`); list.reload(); }
+    catch (err: any) { toast(err.message); }
+  };
+  return (
+    <div className="card scroll">
+      <table>
+        <thead><tr><th>Deleted project</th><th>Group</th><th>Files</th><th>Deleted</th><th>Deleted by</th><th>Removed for good after</th><th></th></tr></thead>
+        <tbody>
+          {list.data.map((p) => (
+            <tr key={p.id}>
+              <th scope="row"><strong>{p.name}</strong></th>
+              <td>{p.group}</td>
+              <td className="num">{p.files}</td>
+              <td className="num">{day(p.deleted_at)}</td>
+              <td>{p.deleted_by}</td>
+              <td className="num">{day(p.purge_after)}</td>
+              <td><button className="btn sm" onClick={() => restore(p)}>Restore</button></td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
   );
 }

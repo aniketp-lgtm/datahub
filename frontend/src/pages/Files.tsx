@@ -202,6 +202,15 @@ export default function Files() {
   };
 
   if (projectId && project.error) return <div className="card empty">This project was not found, or you do not have access to it. <Link to="/">Back to projects</Link></div>;
+  // "Upload files" in a project's menu lands here with ?upload=1: the file chooser opens once the project has loaded.
+  const uploadWanted = params.get("upload") === "1";
+  useEffect(() => {
+    if (!uploadWanted || !project.data || project.data.id !== projectId) return;
+    if (project.data.can_upload && !project.data.archived) input.current?.click();
+    const next = new URLSearchParams(params);
+    next.delete("upload");
+    setParams(next, { replace: true });
+  }, [uploadWanted, project.data]); // eslint-disable-line react-hooks/exhaustive-deps
   const p = project.data;
   const total = list.data?.total ?? 0;
   const pages = Math.max(1, Math.ceil(total / (list.data?.page_size ?? 25)));
