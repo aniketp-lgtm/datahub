@@ -1,6 +1,7 @@
 // Selecting cells, rows and columns of the searchable table, as in Google Sheets and Excel.
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api } from "./api";
+import { hold, MARK } from "./guard";
 
 type Rect = { r1: number; c1: number; r2: number; c2: number };   // positions on the page: rows and shown columns
 type Cell = { r: number; c: number };
@@ -110,18 +111,17 @@ export function useFigures(url: string, body: object | null): Figures | null {
   return figures;
 }
 
-/** Puts the selection on the clipboard. The text is asked for inside the click, which every browser allows. */
-export async function copyText(url: string, body: object) {
-  const text = api<Figures>(url, { method: "POST", json: { ...body, copy_text: true } }).then((f) => f.text ?? "");
-  if (typeof ClipboardItem !== "undefined")
-    await navigator.clipboard.write([new ClipboardItem({ "text/plain": text.then((t) => new Blob([t], { type: "text/plain" })) })]);
-  else await navigator.clipboard.writeText(await text);
+/** Copies the selection into DataHub's own clipboard (never the computer's). */
+export async function copySelection(url: string, body: object) {
+  navigator.clipboard?.writeText(MARK).catch(() => {});   // inside the click or key press, which browsers require
+  const text = (await api<Figures>(url, { method: "POST", json: { ...body, copy_text: true } })).text ?? "";
+  hold(text);
 }
 
 const num = (x: number) => x.toLocaleString(undefined, { maximumFractionDigits: 2 });
 const day = (iso: string) => new Date(iso + "T00:00").toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
 
-export function SelectionBar({ figures, onCopy, onMore, onClear }: { figures: Figures | null; onCopy?: () => void; onMore: (x: number, y: number) => void; onClear: () => void }) {
+export function SelectionBar({ figures, onCopy, onMore, onClear }: { figures: Figures | null; onCopy: () => void; onMore: (x: number, y: number) => void; onClear: () => void }) {
   if (!figures || !figures.cells) return null;
   const item = (label: string, value: string) => <span key={label}>{label} <strong className="num">{value}</strong></span>;
   return (
@@ -131,7 +131,7 @@ export function SelectionBar({ figures, onCopy, onMore, onClear }: { figures: Fi
       {figures.number && [item("Sum", num(figures.number.sum)), item("Average", num(figures.number.average)), item("Min", num(figures.number.min)), item("Max", num(figures.number.max))]}
       {figures.date && [item("Earliest", day(figures.date.earliest)), item("Latest", day(figures.date.latest))]}
       <span className="selbar-actions">
-        {onCopy && <button type="button" className="btn sm" onClick={onCopy}>Copy</button>}
+        <button type="button" className="btn sm" onClick={onCopy}>Copy</button>
         <button type="button" className="btn sm" onClick={(e) => { const r = e.currentTarget.getBoundingClientRect(); onMore(r.left, r.top); }}>Actions ▾</button>
         <button type="button" className="btn sm" onClick={onClear}>Clear selection</button>
       </span>

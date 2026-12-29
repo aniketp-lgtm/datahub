@@ -57,6 +57,9 @@ class ValuesIn(SearchIn):
     find: str = Field(default="", max_length=200)
 
 
+COPY_ROWS, COPY_CELLS = 1000, 10000
+
+
 class BlockIn(BaseModel):
     rows: list[int] = Field(default_factory=list, max_length=200)
     cols: list[int] = Field(default_factory=list, max_length=250)
@@ -70,12 +73,12 @@ class SelectIn(SearchIn):
 
 
 def selected(db: Session, user: User, entry: dict, body: SelectIn, reveal: bool, where: str, project_id=None) -> dict:
-    """Figures for a selection; copying it is for administrators (like downloading) and is logged."""
-    if body.copy_text and user.system_role != "admin":
-        raise HTTPException(403, "Only administrators can copy. Ask for a download instead.")
+    """Figures for a selection. With `copy_text` also the text for DataHub's own clipboard (logged)."""
     out = lib.selection(entry, body.q, [x.model_dump() for x in body.filters],
                         [x.model_dump() for x in body.sorts] or ([body.sort.model_dump()] if body.sort else []),
                         body.cols, [x.model_dump() for x in body.blocks], body.order, reveal, body.copy_text)
+    if body.copy_text and (out.get("rows", 0) > COPY_ROWS or out.get("cells", 0) > COPY_CELLS):
+        raise HTTPException(400, f"That is too much to copy at once. Copy at most {COPY_ROWS:,} rows.")
     if body.copy_text and out.get("text"):
         audit.log(db, user, "Cells copied", project_id=project_id, detail=f"{out['cells']} cells, {out['rows']} records · {where}")
         db.commit()

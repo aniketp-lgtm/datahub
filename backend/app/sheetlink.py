@@ -16,6 +16,7 @@ Several people at once:
 import hashlib
 import io
 import json
+import re
 import logging
 import uuid
 from datetime import timedelta
@@ -84,6 +85,10 @@ class SheetClient(GoogleSheets):
         self._call("PUT", f"/values/{_ref(tab, a1(row, col))}", params={"valueInputOption": "USER_ENTERED"},
                    json={"values": [[value]]})
 
+    def set_block(self, tab: str, row: int, col: int, values: list[list[str]]) -> None:
+        self._call("PUT", f"/values/{_ref(tab, a1(row, col))}", params={"valueInputOption": "USER_ENTERED"},
+                   json={"values": values})
+
     def append(self, tab: str, values: list[str]) -> None:
         # Google adds the row itself, so two people adding at once get two rows, never one over the other.
         self._call("POST", f"/values/{_ref(tab)}:append",
@@ -105,6 +110,18 @@ def check_value(value: str) -> str:
         raise SheetError("That is too long for one cell (5,000 characters at most).")
     if value.startswith("=") or (value.startswith("+") and not value[1:].replace(".", "", 1).isdigit()):
         raise SheetError("Formulas cannot be entered from DataHub. Open the sheet in Google Sheets to edit formulas.")
+    return value
+
+
+def pasted_value(value: str) -> str:
+    """A pasted cell. Anything Google could take for a formula, or a number whose leading zero it would drop,
+    is stored as text (the apostrophe is not shown)."""
+    value = value.strip()
+    if len(value) > 5000:
+        raise SheetError("A pasted cell is too long (5,000 characters at most).")
+    number = re.fullmatch(r"-?(\d+|\d{1,3}(,\d{2,3})+)(\.\d+)?%?", value)
+    if (value[:1] in ("=", "+", "@", "-") and not number) or re.match(r"0\d", value):
+        return "'" + value
     return value
 
 

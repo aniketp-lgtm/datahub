@@ -36,6 +36,14 @@ class FakeGoogle:
         self.calls.append(("set", tab, row, col, value))
         self.book["tabs"][tab][row][col] = value
 
+    def set_block(self, tab, row, col, values):
+        rows = self.book["tabs"][tab]
+        for i, line in enumerate(values):
+            while len(rows) <= row + i:
+                rows.append([])
+            rows[row + i] += [""] * (col + len(line) - len(rows[row + i]))
+            rows[row + i][col:col + len(line)] = [v.removeprefix("'") for v in line]
+
     def append(self, tab, values):
         self.book["tabs"][tab].append(list(values))
 
@@ -180,3 +188,33 @@ def test_background_refresh_and_duplicates(w, google):
     # in the trash, the sheet is left alone
     assert w.emp.delete(f"/api/files/{fid}").status_code == 200
     assert w.emp.get(f"/api/files/{fid}/sheet").status_code == 404
+
+
+def paste(client, fid, row, col, values, expected, tab="People"):
+    return client.post(f"/api/files/{fid}/sheet/paste", json={"tab": tab, "row": row, "col": col, "values": values, "expected": expected})
+
+
+def test_pasting_a_block_is_all_or_nothing(w, google):
+    fid = link(w).json()["id"]
+    # past the last row is fine; a formula-looking or zero-led value is kept as the text it was
+    d = paste(w.emp, fid, 3, 0, [["Cy", "=1+1"], ["Di", "0098"]], [["", ""], ["", ""]])
+    assert d.status_code == 200, d.text
+    assert google["tabs"]["People"][3][:2] == ["Cy", "=1+1"] and google["tabs"]["People"][4][1] == "0098"
+    before = [list(r) for r in google["tabs"]["People"]]
+    assert paste(w.emp, fid, 1, 0, [["X"], ["Y"]], [["Ada Lovelace"], ["someone else"]]).status_code == 409
+    assert paste(w.emp, fid, 1, 0, [["1", "2"]], [["", ""]], tab="Totals").status_code == 409
+    assert paste(w.emp, fid, 2, 1, [["9"]], [["=SUM(B2:B2)"]], tab="Totals").status_code == 409   # a formula cell
+    assert google["tabs"]["People"] == before
+    assert paste(w.outsider, fid, 1, 0, [["X"]], [["Ada Lovelace"]]).status_code == 404
+
+
+def test_only_administrators_are_given_the_google_address(w, google):
+    fid = link(w).json()["id"]
+    assert w.emp.get(f"/api/files/{fid}/sheet").json()["url"] == ""
+    assert w.admin.get(f"/api/files/{fid}/sheet").json()["url"].startswith("https://docs.google.com/")
+
+
+def test_pasted_values():
+    p = sheetlink.pasted_value
+    assert p("=A1") == "'=A1" and p("+91 98765 43210") == "'+91 98765 43210" and p("007") == "'007"
+    assert p("-5") == "-5" and p("1,23,000") == "1,23,000" and p("0") == "0"

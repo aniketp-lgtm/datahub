@@ -1,6 +1,7 @@
 import { KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, ApiError, when } from "./api";
 import { useApp } from "./ctx";
+import { copyInside, heldText, MARK } from "./guard";
 
 type Tab = { title: string; rows: string[][]; formulas: [number, number][] };
 type Sheet = { title: string; url: string; rev: number; synced_at: string | null; error: string; tabs: Tab[]; can_edit: boolean };
@@ -19,11 +20,13 @@ const clamp = (n: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, n
     Keyboard: arrows and Tab move, Enter or typing edits, Delete clears, Escape cancels.
     A save sends the value the person was looking at; the server refuses it if the cell has changed since. */
 export default function SheetEditor({ fileId, onChanged }: { fileId: string; onChanged?: () => void }) {
-  const { toast } = useApp();
+  const { toast, confirm } = useApp();
   const [sheet, setSheet] = useState<Sheet | null>(null);
   const [error, setError] = useState("");
   const [tabName, setTabName] = useState("");
   const [sel, setSel] = useState<Pos>({ row: 0, col: 0 });
+  const [anchor, setAnchor] = useState<Pos>({ row: 0, col: 0 });   // the other corner of the selected block
+  const press = useRef({ edit: false });   // whether the click in progress should start editing
   const [editing, setEditing] = useState<Edit | null>(null);
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState("");
@@ -77,7 +80,49 @@ export default function SheetEditor({ fileId, onChanged }: { fileId: string; onC
   const valueAt = (r: number, c: number) => rows[r]?.[c] ?? "";
   const isFormula = (r: number, c: number) => formulas.has(`${r}:${c}`);
   const editable = (r: number, c: number) => sheet.can_edit && !isFormula(r, c) && r < rows.length && c < (rows[r]?.length ?? 0);
-  const select = (row: number, col: number) => setSel({ row: clamp(row, 0, Math.max(0, shown - 1)), col: clamp(col, 0, width - 1) });
+  const select = (row: number, col: number, extend = false) => {
+    const to = { row: clamp(row, 0, Math.max(0, shown - 1)), col: clamp(col, 0, width - 1) };
+    setSel(to);
+    if (!extend) setAnchor(to);
+  };
+  const block = { top: Math.min(anchor.row, sel.row), bottom: Math.max(anchor.row, sel.row), left: Math.min(anchor.col, sel.col), right: Math.max(anchor.col, sel.col) };
+  const several = block.top !== block.bottom || block.left !== block.right;
+  const inBlock = (r: number, c: number) => r >= block.top && r <= block.bottom && c >= block.left && c <= block.right;
+  const span = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
+  const copyBlock = () => copyInside(span(block.top, block.bottom).map((r) => span(block.left, block.right).map((c) => valueAt(r, c).replace(/[\t\n]+/g, " ")).join("\t")).join("\n"));
+
+  /** Pastes a block at the top left of the selection; `text` is rows of tab-separated cells. */
+  const paste = async (text: string) => {
+    if (!sheet.can_edit || savingRef.current) return;
+    let values = text.replace(/\r/g, "").replace(/\n$/, "").split("\n").map((line) => line.split("\t"));
+    const wide = Math.max(...values.map((r) => r.length));
+    values = values.map((r) => [...r, ...Array(wide - r.length).fill("")]);
+    // one value pasted over a selected block fills the block
+    if (values.length === 1 && wide === 1 && several) values = span(block.top, block.bottom).map(() => span(block.left, block.right).map(() => values[0][0]));
+    const expected = values.map((r, i) => r.map((_, j) => valueAt(block.top + i, block.left + j)));
+    const over = expected.flat().filter((v) => v !== "").length;
+    if (over && !(await confirm(`This replaces ${over} filled ${over === 1 ? "cell" : "cells"}, starting at ${letters(block.left)}${block.top + 1}.`, { title: "Paste over existing data?", action: "Paste" }))) return;
+    savingRef.current = true;
+    busy.current = true;
+    setSaving(true);
+    try {
+      const s = await api<Sheet>(`/files/${fileId}/sheet/paste`, { method: "POST", json: { tab: tab.title, row: block.top, col: block.left, values, expected } });
+      busy.current = false;
+      rev.current = 0;
+      take(s);
+      setNotice("");
+      setAnchor({ row: block.top, col: block.left });
+      setSel({ row: block.top + values.length - 1, col: block.left + values[0].length - 1 });
+      onChanged?.();
+    } catch (err) {
+      busy.current = false;
+      setNotice((err as ApiError).message);
+      load(true);
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
+    }
+  };
   const startEdit = (row: number, col: number, text?: string) => {
     if (isFormula(row, col)) { setNotice(FORMULA_NOTE); return; }
     if (!editable(row, col)) return;
@@ -110,7 +155,7 @@ export default function SheetEditor({ fileId, onChanged }: { fileId: string; onC
       if (x.data?.kind === "changed") {
         // Not saved, and nothing lost: the cell shows what is there now, and the person's text stays in the box.
         setCell(e.row, e.col, x.data.current);
-        setSel({ row: e.row, col: e.col });
+        select(e.row, e.col);
         setEditing({ ...e, seen: x.data.current });
         setNotice(`${letters(e.col)}${e.row + 1} was changed to “${x.data.current}” while you were typing. Your text is still in the box: save again to replace it, or press Escape to keep theirs.`);
         window.requestAnimationFrame(() => grid.current?.querySelector<HTMLInputElement>("td.editing input")?.focus());
@@ -134,7 +179,12 @@ export default function SheetEditor({ fileId, onChanged }: { fileId: string; onC
   const gridKeys = (ev: KeyboardEvent<HTMLDivElement>) => {
     if (editing || newRow || (ev.target as HTMLElement).tagName === "INPUT") return;
     const { row, col } = sel;
-    const go = (dr: number, dc: number) => { ev.preventDefault(); select(row + dr, col + dc); };
+    const go = (dr: number, dc: number) => { ev.preventDefault(); select(row + dr, col + dc, ev.shiftKey && ev.key !== "Tab"); };
+    if (ev.ctrlKey || ev.metaKey) {
+      const k = ev.key.toLowerCase();
+      if (k === "c") { ev.preventDefault(); copyBlock(); return; }
+      if (k === "a") { ev.preventDefault(); setAnchor({ row: shown - 1, col: width - 1 }); setSel({ row: 0, col: 0 }); return; }
+    }
     switch (ev.key) {
       case "ArrowDown": return go(1, 0);
       case "ArrowUp": return go(-1, 0);
@@ -155,9 +205,29 @@ export default function SheetEditor({ fileId, onChanged }: { fileId: string; onC
     }
   };
   // A click selects a cell; a second click on the selected cell (or a double click) edits it.
-  const clickCell = (row: number, col: number) => {
-    if (editing) { select(row, col); return; }   // leaving a cell saves it (its field loses focus)
-    if (sel.row === row && sel.col === col) startEdit(row, col); else select(row, col);
+  // Dragging or Shift+click selects a block.
+  const pressCell = (ev: React.MouseEvent, row: number, col: number) => {
+    if (ev.button !== 0) return;
+    press.current.edit = !editing && !ev.shiftKey && !several && sel.row === row && sel.col === col;
+    select(row, col, ev.shiftKey);
+    if (editing) return;   // leaving a cell saves it (its field loses focus)
+    ev.preventDefault();
+    grid.current?.focus({ preventScroll: true });
+  };
+  const dragOver = (ev: React.MouseEvent, row: number, col: number) => {
+    if (ev.buttons !== 1 || editing || (row === sel.row && col === sel.col)) return;
+    press.current.edit = false;
+    select(row, col, true);
+  };
+  const clickCell = (row: number, col: number) => { if (press.current.edit) startEdit(row, col); };
+  const pickColumn = (ev: React.MouseEvent, col: number) => {
+    setAnchor((a) => ({ row: shown - 1, col: ev.shiftKey ? a.col : col }));
+    setSel({ row: 0, col });
+    grid.current?.focus({ preventScroll: true });
+  };
+  const pickRow = (ev: React.MouseEvent, row: number) => {
+    setAnchor((a) => ({ row: ev.shiftKey ? a.row : row, col: width - 1 }));
+    setSel({ row, col: 0 });
     grid.current?.focus({ preventScroll: true });
   };
 
@@ -178,7 +248,7 @@ export default function SheetEditor({ fileId, onChanged }: { fileId: string; onC
     try { rev.current = 0; take(await api<Sheet>(`/files/${fileId}/sheet/refresh`, { method: "POST" })); toast("Copy refreshed from Google"); }
     catch (err: any) { toast(err.message); }
   };
-  const switchTab = (title: string) => { setTabName(title); setEditing(null); setNewRow(null); setSel({ row: 0, col: 0 }); setAll(false); };
+  const switchTab = (title: string) => { setTabName(title); setEditing(null); setNewRow(null); setSel({ row: 0, col: 0 }); setAnchor({ row: 0, col: 0 }); setAll(false); };
 
   const here = editing ?? { ...sel, seen: "", text: "" };
   const barText = editing ? editing.text : isFormula(sel.row, sel.col) ? "Calculated by a formula. Edit it in Google Sheets." : valueAt(sel.row, sel.col);
@@ -195,7 +265,7 @@ export default function SheetEditor({ fileId, onChanged }: { fileId: string; onC
         </div>
         <div className="row">
           <button className="btn sm" onClick={refresh}>Refresh now</button>
-          <a className="btn sm" href={sheet.url} target="_blank" rel="noreferrer">Open in Google Sheets</a>
+          {sheet.url && <a className="btn sm" href={sheet.url} target="_blank" rel="noreferrer">Open in Google Sheets</a>}
         </div>
       </div>
       {sheet.error && <div className="pad" style={{ paddingBottom: 0 }}><div className="error" role="alert">The copy could not be refreshed, so it may be out of date. {sheet.error}</div></div>}
@@ -209,19 +279,27 @@ export default function SheetEditor({ fileId, onChanged }: { fileId: string; onC
 
       {rows.length === 0 ? <div className="empty">This tab is empty.</div> : (
         <div className="sheet-scroll" ref={grid} tabIndex={0} onKeyDown={gridKeys}
+          onCopy={(e) => { if ((e.target as HTMLElement).tagName === "INPUT") return; e.preventDefault(); copyBlock(); e.clipboardData.setData("text/plain", MARK); }}
+          onPaste={(e) => {
+            if (editing || newRow || (e.target as HTMLElement).tagName === "INPUT") return;
+            e.preventDefault();
+            const outside = e.clipboardData.getData("text/plain");
+            const text = outside === MARK ? heldText() : outside;
+            if (text) paste(text); else toast("Nothing to paste. Copy it again.");
+          }}
           aria-label={`Spreadsheet, tab ${tab.title}. Arrow keys move between cells. Enter or typing edits the selected cell, Escape cancels.`}>
           <table className="grid-table sheet" style={{ width: ROWNO_W + widths.reduce((a, b) => a + b, 0) }}>
             <colgroup><col style={{ width: ROWNO_W }} />{widths.map((w, c) => <col key={c} style={{ width: w }} />)}</colgroup>
             <thead>
               <tr>
                 <th className="corner" aria-label="Row numbers" />
-                {widths.map((_, c) => <th key={c} className={sel.col === c ? "sel" : ""}>{letters(c)}</th>)}
+                {widths.map((_, c) => <th key={c} className={c >= block.left && c <= block.right ? "sel" : ""} onClick={(e) => pickColumn(e, c)}>{letters(c)}</th>)}
               </tr>
             </thead>
             <tbody>
               {rows.slice(0, shown).map((r, i) => (
                 <tr key={i}>
-                  <th scope="row" className={"rowno" + (sel.row === i ? " sel" : "")}>{i + 1}</th>
+                  <th scope="row" className={"rowno" + (i >= block.top && i <= block.bottom ? " sel" : "")} onClick={(e) => pickRow(e, i)}>{i + 1}</th>
                   {widths.map((_, c) => {
                     const value = r[c] ?? "";
                     const on = !!editing && editing.row === i && editing.col === c;
@@ -231,8 +309,8 @@ export default function SheetEditor({ fileId, onChanged }: { fileId: string; onC
                       </td>
                     );
                     const formula = isFormula(i, c);
-                    const cls = [sel.row === i && sel.col === c ? "selc" : "", editable(i, c) ? "can" : "", formula ? "formula" : "", isNumber(value) ? "right" : ""].filter(Boolean).join(" ");
-                    return <td key={c} data-r={i} data-c={c} className={cls} title={formula ? FORMULA_NOTE : value} onClick={() => clickCell(i, c)} onDoubleClick={() => startEdit(i, c)}>{value}</td>;
+                    const cls = [sel.row === i && sel.col === c ? "selc" : "", several && inBlock(i, c) ? "insel" : "", editable(i, c) ? "can" : "", formula ? "formula" : "", isNumber(value) ? "right" : ""].filter(Boolean).join(" ");
+                    return <td key={c} data-r={i} data-c={c} className={cls} title={formula ? FORMULA_NOTE : value} onMouseDown={(e) => pressCell(e, i, c)} onMouseEnter={(e) => dragOver(e, i, c)} onClick={() => clickCell(i, c)} onDoubleClick={() => startEdit(i, c)}>{value}</td>;
                   })}
                 </tr>
               ))}

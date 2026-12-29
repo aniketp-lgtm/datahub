@@ -5,7 +5,7 @@ import { Status, useApp, useLoad } from "../ctx";
 import ColumnMenu from "../ColumnMenu";
 import SavedViews, { ViewState } from "../SavedViews";
 import { ColType, describe, Filter, Sort } from "../filters";
-import { Action, ContextMenu, copyText, request, SelectionBar, useFigures, useSelection } from "../Selection";
+import { Action, ContextMenu, copySelection, request, SelectionBar, useFigures, useSelection } from "../Selection";
 
 type Col = { i: number; name: string; group: string; kind: "text" | "choice" | "number" | "date"; type?: ColType; filled: number; sensitive: boolean; activity?: boolean; values?: string[]; min?: number | string; max?: number | string };
 export type Info = {
@@ -36,8 +36,7 @@ export type MasterView = "people" | "companies" | "firmographics" | "messages";
 
 /** The searchable table. `mode` "master" shows the project's master sheet (merged, view-only) instead of one of its spreadsheets. */
 export function RecordsPanel({ projectId, projects = "", mode, view = "people", onLoaded }: { projectId: string; projects?: string; mode: "records" | "master"; view?: MasterView; onLoaded?: (d: Info) => void }) {
-  const { toast, me } = useApp();
-  const isAdmin = me?.system_role === "admin";
+  const { toast } = useApp();
   const master = mode === "master";
   const base = projects ? "/master/combined" : `/projects/${projectId}/${master ? "master" : "records"}`;
   const which = projects ? `&projects=${projects}` : "";  // several projects in one master sheet
@@ -101,8 +100,7 @@ export function RecordsPanel({ projectId, projects = "", mode, view = "people", 
   const figures = useFigures(selectUrl, sel.dragging ? null : selected);
   const copy = () => {
     if (!selected) return;
-    if (!isAdmin) { toast("Only administrators can copy. Ask for a download instead."); return; }
-    copyText(selectUrl, selected).then(() => toast("Copied. Paste it into Excel or Google Sheets.")).catch((e) => toast(e.message || "Could not copy"));
+    copySelection(selectUrl, selected).catch((e) => toast(e.message || "Could not copy"));
   };
 
   if (!d) return info.error ? <div className="card empty">{/not found/i.test(info.error) ? "This project was not found, or you do not have access to it." : info.error} <Link to="/">Back to projects</Link></div> : <Status error="" loading />;
@@ -163,7 +161,7 @@ export function RecordsPanel({ projectId, projects = "", mode, view = "people", 
   const activeCol = sel.active && byIndex(ids[sel.active.c]) ? byIndex(ids[sel.active.c]) : selectedCols.length ? byIndex(selectedCols[0]) : null;
   const actions = (): Action[] => {
     const list: Action[] = [];
-    if (isAdmin) list.push({ label: "Copy", run: copy }, "-");
+    list.push({ label: "Copy", run: copy }, "-");
     if (figures?.values && selectedCols.length === 1) {
       const col = selectedCols[0], values = figures.values;
       list.push({ label: "Show only these values", run: () => apply(col, { col, op: "in", values }) },
@@ -330,7 +328,7 @@ export function RecordsPanel({ projectId, projects = "", mode, view = "people", 
                 {res && res.rows.length === 0 && <tr><td colSpan={visible.length + 1} className="empty">No record matches. Try fewer words or remove a filter.</td></tr>}
               </tbody>
             </table></div>
-            {wide && sel.any && <SelectionBar figures={figures} onCopy={isAdmin ? copy : undefined} onMore={(x, y) => setCtx({ x, y })} onClear={sel.clear} />}
+            {wide && sel.any && <SelectionBar figures={figures} onCopy={copy} onMore={(x, y) => setCtx({ x, y })} onClear={sel.clear} />}
           </div>
         </>
       )}

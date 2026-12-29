@@ -26,12 +26,11 @@ def test_figures_for_columns_and_blocks(w):
     assert (d["cells"], d["rows"], d["columns"]) == (4, 2, 2) and "number" not in d and "values" not in d
 
 
-def test_only_administrators_copy_and_it_is_logged(w):
+def test_copying_for_the_private_clipboard_is_logged(w):
     cols = _setup(w)
     company, staff = cols["Company"]["i"], cols["Staff"]["i"]
-    for client in (w.pm, w.emp, w.emp2):
-        assert _sel(client, w, cols=[company], copy_text=True).status_code == 403
-    d = _sel(w.admin, w, cols=[company, staff], order=[staff, company], sorts=[{"col": staff, "dir": "desc"}], copy_text=True).json()
+    assert _sel(w.emp, w, cols=[company], copy_text=True).status_code == 200
+    d = _sel(w.pm, w, cols=[company, staff], order=[staff, company], sorts=[{"col": staff, "dir": "desc"}], copy_text=True).json()
     assert d["text"].split("\n")[:3] == ["Staff\tCompany", "50\tAcme", "40\tDune"]
     d = _sel(w.admin, w, blocks=[{"rows": [2], "cols": [company]}], copy_text=True).json()
     assert d["text"] == "Acme"                                              # a few cells: no heading line

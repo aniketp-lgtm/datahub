@@ -38,6 +38,14 @@ class RowIn(BaseModel):
     values: list[str] = Field(max_length=sheetlink.MAX_COLS)
 
 
+class PasteIn(BaseModel):
+    tab: str
+    row: int = Field(ge=0, lt=sheetlink.MAX_ROWS)
+    col: int = Field(ge=0, lt=sheetlink.MAX_COLS)
+    values: list[list[str]] = Field(min_length=1, max_length=1000)
+    expected: list[list[str]] = Field(max_length=1000)   # what the person saw in those cells
+
+
 def _short(text: str) -> str:
     return text if len(text) <= 80 else text[:77] + "…"
 
@@ -57,7 +65,7 @@ def _link(db: Session, user: User, file_id: uuid.UUID, *, to_edit: bool = False)
 
 
 def _out(db: Session, user: User, f: File, link: SheetLink) -> dict:
-    return {"title": link.title, "url": link.sheet_url, "rev": link.rev, "synced_at": link.synced_at,
+    return {"title": link.title, "url": link.sheet_url if user.system_role == "admin" else "", "rev": link.rev, "synced_at": link.synced_at,
             "error": link.last_error, "tabs": (link.data or {}).get("tabs", []), "can_edit": _may_edit(db, user, f)}
 
 
@@ -187,6 +195,44 @@ def add_row(file_id: uuid.UUID, body: RowIn, user: User = Depends(current_user),
     sheetlink.refresh(db, link, client)
     audit.log(db, user, "Sheet row added", project_id=f.project_id, file_id=f.id,
               detail=f"{f.name} · {body.tab}: {_short(' · '.join(v for v in values if v))}")
+    db.commit()
+    return _out(db, user, f, link)
+
+
+@router.post("/files/{file_id}/sheet/paste")
+def paste_block(file_id: uuid.UUID, body: PasteIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """Pastes a block of cells. Nothing is written if a target cell holds a formula or has changed since it was seen."""
+    f, _ = _link(db, user, file_id, to_edit=True)
+    width = len(body.values[0])
+    if not width or any(len(r) != width for r in body.values) or [len(r) for r in body.expected] != [width] * len(body.values):
+        raise HTTPException(400, "The pasted cells are not a block")
+    if len(body.values) * width > 10000 or body.row + len(body.values) > sheetlink.MAX_ROWS or body.col + width > sheetlink.MAX_COLS:
+        raise HTTPException(400, "That is too much to paste here")
+    try:
+        values = [[sheetlink.pasted_value(v) for v in r] for r in body.values]
+    except sheetlink.SheetError as exc:
+        raise HTTPException(400, str(exc))
+    link = sheetlink.lock(db, f.id, wait=True)
+    try:
+        client = sheetlink.make_client(link.sheet_id)
+        tab = next((t for t in client.read()[1] if t["title"] == body.tab), None)
+        if tab is None:
+            raise HTTPException(409, {"kind": "moved", "message": "That tab is no longer in the sheet. Refresh and try again."})
+        formulas = {(r, c) for r, c in tab["formulas"]}
+        rows = tab["rows"]
+        for i, line in enumerate(body.expected):
+            for j, seen in enumerate(line):
+                r, c = body.row + i, body.col + j
+                if (r, c) in formulas:
+                    raise HTTPException(409, {"kind": "formula", "message": f"{sheetlink.a1(r, c)} holds a formula. Nothing was pasted."})
+                if (str(rows[r][c]) if r < len(rows) and c < len(rows[r]) else "") != seen:
+                    raise HTTPException(409, {"kind": "changed", "message": f"{sheetlink.a1(r, c)} was changed by someone else. Nothing was pasted: check and paste again."})
+        client.set_block(body.tab, body.row, body.col, values)
+    except (sheetlink.SheetError, RegisterError) as exc:
+        raise HTTPException(502, str(exc))
+    sheetlink.refresh(db, link, client)
+    audit.log(db, user, "Cells pasted into sheet", project_id=f.project_id, file_id=f.id,
+              detail=f"{f.name} · {body.tab}!{sheetlink.a1(body.row, body.col)}: {len(values)} × {width} cells")
     db.commit()
     return _out(db, user, f, link)
 

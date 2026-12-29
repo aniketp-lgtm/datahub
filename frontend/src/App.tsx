@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { onGuardMessage } from "./guard";
 import { Link, NavLink, Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { api, Me, setFormat } from "./api";
 import { applyTheme } from "./theme";
@@ -109,6 +110,7 @@ export default function App() {
   // Tells the uploader when a file they sent has finished processing, wherever they are on the site.
   const watching = useRef(new Map<string, string>());
   const keepWatching = useRef(0);
+  useEffect(() => { onGuardMessage(toast); }, [toast]);
   const checkProcessing = useCallback(async () => {
     try {
       const now: { id: string; name: string }[] = await api("/files/processing");
