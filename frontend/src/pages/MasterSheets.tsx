@@ -56,9 +56,10 @@ export default function MasterSheets() {
 
   if (list.error && !list.data) return <div className="stack"><Status error={list.error} loading={false} /><div><button className="btn" onClick={list.reload}>Try again</button></div></div>;
   if (list.loading && !list.data) return <Status error="" loading />;
-  if (!list.data?.length) return <div className="card empty">No project you can see has a spreadsheet yet. When one is uploaded, its master sheet appears here.</div>;
+  if (!list.data?.length) return <div className="stack"><h1>Master sheets</h1><div className="card empty">No project you can see has a spreadsheet yet. When one is uploaded, its master sheet appears here.</div></div>;
   return (
     <div className="stack wide" style={{ gap: 14 }}>
+      <h1>Master sheets</h1>
       <div className="row between" style={{ flexWrap: "wrap", gap: 10 }}>
         <div>
           <div className="sub" style={{ margin: 0 }}>Every spreadsheet and tab of a project, merged into one table. Repeated people are combined, and every message is kept. The original spreadsheets are not changed.</div>

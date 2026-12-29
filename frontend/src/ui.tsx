@@ -11,6 +11,7 @@ const PATHS: Record<string, ReactNode> = {
   access: <><circle cx="7" cy="12.5" r="3.2" /><path d="M9.3 10.2 16 3.5M13 6.5l2 2M15 4.5l1.5 1.5" /></>,
   audit: <><path d="M6.5 5.5H16M6.5 10H16M6.5 14.5H16" /><circle cx="3.8" cy="5.5" r=".6" /><circle cx="3.8" cy="10" r=".6" /><circle cx="3.8" cy="14.5" r=".6" /></>,
   users: <><circle cx="10" cy="7" r="3" /><path d="M4 16.5c.5-3 2.8-4.7 6-4.7s5.5 1.7 6 4.7" /></>,
+  master: <><path d="M10 3 3 6.5 10 10l7-3.5z" /><path d="M3 10.5 10 14l7-3.5M3 14l7 3.5 7-3.5" /></>,
   sheet: <><rect x="3.5" y="4" width="13" height="12" rx="1.5" /><path d="M3.5 8h13M3.5 12h13M8.5 8v8" /></>,
   search: <><circle cx="8.5" cy="8.5" r="4.5" /><path d="m12 12 4.5 4.5" /></>,
   menu: <><path d="M3.5 6h13M3.5 10h13M3.5 14h13" /></>,

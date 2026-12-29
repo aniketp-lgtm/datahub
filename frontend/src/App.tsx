@@ -8,6 +8,7 @@ import Login from "./pages/Login";
 import Verify from "./pages/Verify";
 import Projects from "./pages/Projects";
 import Files from "./pages/Files";
+import MasterSheets from "./pages/MasterSheets";
 import FileDetail from "./pages/FileDetail";
 import Trash from "./pages/Trash";
 import Access from "./pages/Access";
@@ -190,6 +191,7 @@ export default function App() {
           {config.test_mode && <div className="envtag">Test setup · sample data only</div>}
           {item("/", "projects", "Projects")}
           {item("/files", "files", "All files")}
+          {item("/master-sheets", "master", "Master sheets")}
           {item("/contacts", "contacts", "Common contacts")}
           {item("/notifications", "bell", "Notifications", unread, true)}
           {item("/downloads", "files", "Downloads", dlWaiting)}
@@ -225,6 +227,7 @@ export default function App() {
           <Routes>
             <Route path="/" element={<Projects />} />
             <Route path="/files" element={<Files />} />
+            <Route path="/master-sheets" element={<MasterSheets />} />
             <Route path="/projects/:projectId" element={<Files />} />
             <Route path="/projects/:projectId/search" element={<Records />} />
             <Route path="/files/:fileId" element={<FileDetail />} />
