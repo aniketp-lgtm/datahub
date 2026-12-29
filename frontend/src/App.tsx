@@ -17,7 +17,6 @@ import Audit from "./pages/Audit";
 import Dashboard from "./pages/Dashboard";
 import Downloads from "./pages/Downloads";
 import Duplicates from "./pages/Duplicates";
-import DuplicateReview from "./pages/DuplicateReview";
 import Records from "./pages/Records";
 import Notifications from "./pages/Notifications";
 import Registers from "./pages/Registers";
@@ -236,7 +235,6 @@ export default function App() {
             <Route path="/contacts" element={<Contacts />} />
             <Route path="/trash" element={<Trash />} />
             <Route path="/duplicates" element={<Duplicates />} />
-            <Route path="/duplicates/:findingId" element={<DuplicateReview />} />
             <Route path="/notifications" element={<Notifications onChange={refreshUnread} />} />
             <Route path="/registers" element={me.system_role === "admin" ? <Registers /> : <Navigate to="/" />} />
             <Route path="/access" element={canManage ? <Access /> : <Navigate to="/" />} />

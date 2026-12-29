@@ -1,6 +1,7 @@
 import { Link } from "react-router-dom";
 import { api, day, Finding } from "./api";
 import { useApp } from "./ctx";
+import DuplicateSheet from "./DuplicateSheet";
 
 const TITLE: Record<Finding["kind"], string> = {
   similar_content: "Very similar content",
@@ -26,6 +27,7 @@ function FileLine({ label, f }: { label: string; f: NonNullable<Finding["other"]
 /** One possible duplicate, with the choices a person can make. Nothing is removed without a click. */
 export default function FindingCard({ d, onDone, showProject }: { d: Finding; onDone: () => void; showProject?: boolean }) {
   const { toast, confirm } = useApp();
+  const sheet = d.can_decide && d.kind !== "similar_content"; // the rows themselves are shown right here
   const act = async (fn: () => Promise<any>, ok: string) => {
     try { await fn(); toast(ok); } catch (err: any) { toast(err.message); }
     onDone();
@@ -43,10 +45,11 @@ export default function FindingCard({ d, onDone, showProject }: { d: Finding; on
         <FileLine label={d.other ? "Newer file" : "File"} f={d.file} />
         {d.other && <FileLine label="Earlier file" f={d.other} />}
       </div>
-      {d.kind === "repeated_rows" && d.examples.length > 0 && (
+      {sheet && <DuplicateSheet findingId={d.id} onDone={onDone} />}
+      {!sheet && d.kind === "repeated_rows" && d.examples.length > 0 && (
         <div className="small">Examples: {d.examples.map((e, i) => <div key={i}>Row {e.row_this} repeats row {e.row_first}{e.sheet !== "Sheet" && ` (${e.sheet})`}: {e.values}</div>)}</div>
       )}
-      {d.kind === "row_conflict" && d.examples.length > 0 && (
+      {!sheet && d.kind === "row_conflict" && d.examples.length > 0 && (
         <div className="scroll"><table className="diff">
           <thead><tr><th>Record</th><th>Column</th><th>Newer file</th><th>Earlier file</th></tr></thead>
           <tbody>
@@ -57,7 +60,6 @@ export default function FindingCard({ d, onDone, showProject }: { d: Finding; on
         </table>{d.count > d.examples.length && <div className="small" style={{ marginTop: 6 }}>Showing {d.examples.length} of {d.count} records.</div>}</div>
       )}
       <div className="row">
-        {d.can_decide && d.kind !== "similar_content" && <Link className="btn sm pri" to={`/duplicates/${d.id}`}>Review in the sheet</Link>}
         {d.can_decide && <button className="btn sm" onClick={() => act(() => api(`/duplicates/${d.id}/keep`, { method: "POST" }), "Kept. This will not be flagged again.")}>{d.other ? "Keep both" : "Keep as it is"}</button>}
         {d.file.can_edit && <button className="btn sm danger" onClick={() => trash(d.file)}>Move {d.other ? "the newer file" : "the file"} to trash</button>}
         {d.other?.can_edit && <button className="btn sm danger" onClick={() => trash(d.other!)}>Move the earlier file to trash</button>}

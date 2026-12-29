@@ -593,7 +593,7 @@ kbd{font:600 12px var(--mono,monospace);background:var(--surface-2);border:1px s
 
 /* Reviewing a possible duplicate: the sheets themselves, with matches marked */
 .dupsides{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,520px),1fr));gap:16px;align-items:start}
-.dupscroll{overflow:auto;max-height:65vh}
+.dupscroll{overflow:auto;max-height:340px}
 table.dupsheet{width:100%;border-collapse:collapse;font-size:12.5px}
 table.dupsheet th,table.dupsheet td{border:1px solid var(--line);padding:5px 9px;text-align:left;white-space:nowrap;max-width:280px;overflow:hidden;text-overflow:ellipsis}
 table.dupsheet thead th{position:sticky;top:0;background:var(--surface-2);z-index:1}
