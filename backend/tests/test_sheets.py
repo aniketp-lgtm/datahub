@@ -24,7 +24,8 @@ class FakeGoogle:
 
     def read(self):
         return self.book["title"], [{"title": name, "rows": [list(r) for r in rows],
-                                     "formulas": [[r, c] for r, row in enumerate(rows) for c, v in enumerate(row) if str(v).startswith("=")]}
+                                     "formulas": [[r, c] for r, row in enumerate(rows) for c, v in enumerate(row) if str(v).startswith("=")],
+                                     **({"color": self.book["colors"][name]} if name in self.book.get("colors", {}) else {})}
                                     for name, rows in self.book["tabs"].items()]
 
     def cell(self, tab, row, col):
@@ -47,6 +48,52 @@ class FakeGoogle:
     def set_cells(self, tab, cells):
         for r, c, v in cells:
             self.set_block(tab, r, c, [[v]])
+
+    def tabs(self):
+        ids = self.book.setdefault("ids", {})
+        for name in self.book["tabs"]:
+            ids.setdefault(name, max(ids.values(), default=0) + 1)
+        return {name: ids[name] for name in self.book["tabs"]}
+
+    def change_layout(self, request):
+        (kind, r), = request.items()
+        tabs, ids = self.book["tabs"], self.tabs()
+        named = {v: k for k, v in ids.items()}
+        order = list(tabs)
+        if kind == "addSheet":
+            tabs[r["properties"]["title"]] = []
+        elif kind == "deleteSheet":
+            del tabs[named[r["sheetId"]]], self.book["ids"][named[r["sheetId"]]]
+        elif kind == "duplicateSheet":
+            tabs[r["newSheetName"]] = [list(x) for x in tabs[named[r["sourceSheetId"]]]]
+        elif kind == "updateSheetProperties":
+            p, name = r["properties"], named[r["properties"]["sheetId"]]
+            if r["fields"] == "title":
+                self.book["tabs"] = {p["title"] if k == name else k: v for k, v in tabs.items()}
+                self.book["ids"][p["title"]] = self.book["ids"].pop(name)
+            elif r["fields"] == "tabColorStyle":
+                rgb = p.get("tabColorStyle", {}).get("rgbColor")
+                self.book.setdefault("colors", {})[name] = "#" + "".join(f"{round(rgb[k] * 255):02x}" for k in ("red", "green", "blue"))
+            elif r["fields"] == "index":
+                at = p["index"] - (p["index"] > order.index(name))
+                order.remove(name)
+                order.insert(at, name)
+                self.book["tabs"] = {k: tabs[k] for k in order}
+        else:
+            span = r.get("range") or r["source"]
+            rows, a, b = tabs[named[span["sheetId"]]], span["startIndex"], span["endIndex"]
+            by_rows = span["dimension"] == "ROWS"
+            lines = rows if by_rows else [list(c) for c in zip(*rows)]
+            if kind == "insertDimension":
+                lines[a:a] = [[""] * len(lines[0]) for _ in range(b - a)]
+            elif kind == "deleteDimension":
+                del lines[a:b]
+            else:
+                moved, to = lines[a:b], r["destinationIndex"]
+                del lines[a:b]
+                at = to - (len(moved) if to > a else 0)
+                lines[at:at] = moved
+            rows[:] = lines if by_rows else [list(c) for c in zip(*lines)]
 
     def append(self, tab, values):
         self.book["tabs"][tab].append(list(values))
@@ -240,3 +287,44 @@ def test_editing_separate_cells_is_all_or_nothing(w, google):
     assert change(w.emp, fid, [(2, 1, "=SUM(B2:B2)", "9")], tab="Totals").status_code == 409
     assert google["tabs"]["People"] == before
     assert change(w.outsider, fid, [(1, 0, "Ada Lovelace", "X")]).status_code == 404
+
+
+def layout(client, fid, op, **body):
+    rev = client.get(f"/api/files/{fid}/sheet").json().get("rev", 0)
+    return client.post(f"/api/files/{fid}/sheet/layout", json={"op": op, "rev": rev, "tab": "People", **body})
+
+
+def test_rows_columns_and_tabs(w, google):
+    fid = link(w).json()["id"]
+    names = lambda: [r[0] for r in google["tabs"]["People"]]
+    assert layout(w.admin, fid, "insert_rows", index=1, count=2).status_code == 200
+    assert names() == ["Name", "", "", "Ada Lovelace", "Ben Ode"]
+    assert layout(w.admin, fid, "delete_rows", index=1, count=2).status_code == 200
+    assert layout(w.admin, fid, "move_rows", index=2, to=1).status_code == 200
+    assert names() == ["Name", "Ben Ode", "Ada Lovelace"]
+    assert layout(w.admin, fid, "move_rows", index=1, to=3).status_code == 200
+    assert names() == ["Name", "Ada Lovelace", "Ben Ode"]
+    assert layout(w.admin, fid, "delete_cols", index=3).status_code == 200
+    assert google["tabs"]["People"][0] == ["Name", "Company", "Email"]
+    assert layout(w.admin, fid, "rename_tab", name="Contacts").status_code == 200
+    assert layout(w.admin, fid, "add_tab", name="contacts").status_code == 409      # the name is taken
+    assert layout(w.admin, fid, "add_tab", name="New").status_code == 200
+    assert layout(w.admin, fid, "copy_tab", tab="Contacts", name="Spare").status_code == 200
+    assert layout(w.admin, fid, "move_tab", tab="Spare", index=0).status_code == 200
+    assert list(google["tabs"]) == ["Spare", "Contacts", "Totals", "New"]
+    assert layout(w.admin, fid, "color_tab", tab="New", color="#ff0000").status_code == 200
+    assert next(t for t in w.admin.get(f"/api/files/{fid}/sheet").json()["tabs"] if t["title"] == "New")["color"] == "#ff0000"
+    assert layout(w.admin, fid, "delete_tab", tab="New").status_code == 200
+    assert "New" not in google["tabs"]
+    assert "Sheet layout changed" in str(w.admin.get("/api/audit").json())
+
+
+def test_layout_is_refused_for_view_only_and_when_the_sheet_moved_on(w, google):
+    fid = link(w).json()["id"]
+    before = [list(r) for r in google["tabs"]["People"]]
+    for client, code in ((w.emp2, 403), (w.outsider, 404)):
+        assert layout(client, fid, "delete_rows", index=1).status_code == code
+    seen = w.admin.get(f"/api/files/{fid}/sheet").json()["rev"]
+    google["tabs"]["People"][2][0] = "Changed in Google"
+    r = w.admin.post(f"/api/files/{fid}/sheet/layout", json={"op": "delete_rows", "rev": seen, "tab": "People", "index": 1})
+    assert r.status_code == 409 and len(google["tabs"]["People"]) == len(before)

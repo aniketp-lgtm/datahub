@@ -58,6 +58,69 @@ class EditIn(BaseModel):
     cells: list[ChangeIn] = Field(min_length=1, max_length=10000)
 
 
+class LayoutIn(BaseModel):
+    op: str = Field(pattern="^(insert_rows|delete_rows|move_rows|insert_cols|delete_cols|move_cols|"
+                            "add_tab|delete_tab|rename_tab|copy_tab|move_tab|color_tab)$")
+    rev: int                                  # the copy the person was looking at
+    tab: str = ""
+    index: int = Field(default=0, ge=0, lt=sheetlink.MAX_ROWS + 1)   # first row or column; a tab's new place
+    count: int = Field(default=1, ge=1, le=1000)
+    to: int = Field(default=0, ge=0, lt=sheetlink.MAX_ROWS + 1)      # moving: put before this one
+    name: str = Field(default="", max_length=100)
+    color: str = Field(default="", pattern="^(#[0-9a-fA-F]{6})?$")
+
+
+def _layout_request(body: LayoutIn, ids: dict[str, int], tabs: list[dict]) -> tuple[dict, str]:
+    """The request Google is sent, and the words for the audit log."""
+    name = body.name.strip()
+    if body.op in ("add_tab", "rename_tab", "copy_tab"):
+        if not name:
+            raise HTTPException(400, "Give the tab a name")
+        if name.lower() in (t.lower() for t in ids if not (body.op == "rename_tab" and t == body.tab)):
+            raise HTTPException(409, f"There is already a tab called “{name}”.")
+    if body.op == "add_tab":
+        return {"addSheet": {"properties": {"title": name}}}, f"tab “{name}” added"
+    if body.tab not in ids:
+        raise HTTPException(409, "That tab is no longer in the sheet.")
+    sid = ids[body.tab]
+    if body.op == "delete_tab":
+        if len(tabs) < 2:
+            raise HTTPException(400, "A sheet needs at least one tab")
+        rows = next((len(t["rows"]) for t in tabs if t["title"] == body.tab), 0)
+        return {"deleteSheet": {"sheetId": sid}}, f"tab “{body.tab}” deleted ({rows} rows)"
+    if body.op == "copy_tab":
+        return {"duplicateSheet": {"sourceSheetId": sid, "newSheetName": name}}, f"tab “{body.tab}” copied to “{name}”"
+
+    def update(properties: dict, fields: str) -> dict:
+        return {"updateSheetProperties": {"properties": {"sheetId": sid, **properties}, "fields": fields}}
+
+    if body.op == "rename_tab":
+        return update({"title": name}, "title"), f"tab “{body.tab}” renamed to “{name}”"
+    if body.op == "move_tab":
+        now_at = list(ids).index(body.tab)
+        # Google counts the new place before the tab has left its old one
+        return update({"index": body.index + (body.index > now_at)}, "index"), f"tab “{body.tab}” moved"
+    if body.op == "color_tab":
+        rgb = {k: int(body.color[i:i + 2], 16) / 255 for k, i in (("red", 1), ("green", 3), ("blue", 5))} if body.color else None
+        return update({"tabColorStyle": {"rgbColor": rgb}} if rgb else {}, "tabColorStyle"), f"tab “{body.tab}” colour changed"
+
+    what, kind = body.op.split("_")[0], "ROWS" if body.op.endswith("rows") else "COLUMNS"
+    span = {"sheetId": sid, "dimension": kind, "startIndex": body.index, "endIndex": body.index + body.count}
+    noun = f"{body.count} {'row' if kind == 'ROWS' else 'column'}{'s' if body.count > 1 else ''}"
+    at = f"row {body.index + 1}" if kind == "ROWS" else f"column {sheetlink.a1(0, body.index)[:-1]}"
+    if what == "insert":
+        return {"insertDimension": {"range": span, "inheritFromBefore": body.index > 0}}, f"{body.tab}: {noun} inserted at {at}"
+    if what == "delete":
+        words = f"{body.tab}: {noun} deleted at {at}"
+        if kind == "ROWS":      # what was lost, so it can be found again
+            rows = next(t["rows"] for t in tabs if t["title"] == body.tab)[body.index:body.index + body.count]
+            words += ": " + _short(" / ".join(" · ".join(v for v in r if v) for r in rows))
+        return {"deleteDimension": {"range": span}}, words
+    if body.index <= body.to <= body.index + body.count:
+        raise HTTPException(400, "Nothing to move")
+    return {"moveDimension": {"source": span, "destinationIndex": body.to}}, f"{body.tab}: {noun} moved from {at}"
+
+
 def _short(text: str) -> str:
     return text if len(text) <= 80 else text[:77] + "…"
 
@@ -78,7 +141,8 @@ def _link(db: Session, user: User, file_id: uuid.UUID, *, to_edit: bool = False)
 
 def _out(db: Session, user: User, f: File, link: SheetLink) -> dict:
     return {"title": link.title, "url": link.sheet_url if user.system_role == "admin" else "", "rev": link.rev, "synced_at": link.synced_at,
-            "error": link.last_error, "tabs": (link.data or {}).get("tabs", []), "can_edit": _may_edit(db, user, f)}
+            "error": link.last_error, "tabs": (link.data or {}).get("tabs", []), "can_edit": _may_edit(db, user, f),
+            "can_restructure": _may_edit(db, user, f) and perm.can_upload(db, user, f.project)}
 
 
 @router.post("/projects/{project_id}/sheets", status_code=201)
@@ -285,6 +349,32 @@ def edit_cells(file_id: uuid.UUID, body: EditIn, user: User = Depends(current_us
     else:
         audit.log(db, user, "Sheet cells edited", project_id=f.project_id, file_id=f.id,
                   detail=f"{at} and {len(body.cells) - 1} more")
+    db.commit()
+    return _out(db, user, f, link)
+
+
+@router.post("/files/{file_id}/sheet/layout")
+def change_layout(file_id: uuid.UUID, body: LayoutIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """Rows, columns and tabs. Only for people who may add files to the project (view-only people may change
+    values but not remove rows or tabs). Refused if the sheet changed since the person saw it."""
+    f, _ = _link(db, user, file_id, to_edit=True)
+    if not perm.can_upload(db, user, f.project):
+        audit.log(db, user, "Refused: change sheet layout", project_id=f.project_id, file_id=f.id)
+        db.commit()
+        raise perm.forbidden("You can change values, but not rows, columns or tabs")
+    link = sheetlink.lock(db, f.id, wait=True)
+    try:
+        client = sheetlink.make_client(link.sheet_id)
+        sheetlink.refresh(db, link, client)
+        if link.rev != body.rev:
+            db.commit()                        # keep the newer copy, so the person can look and try again
+            raise HTTPException(409, "The sheet changed while you were looking at it. Nothing was done: check and try again.")
+        request, words = _layout_request(body, client.tabs(), link.data["tabs"])
+        client.change_layout(request)
+    except (sheetlink.SheetError, RegisterError) as exc:
+        raise HTTPException(502, str(exc))
+    sheetlink.refresh(db, link, client)
+    audit.log(db, user, "Sheet layout changed", project_id=f.project_id, file_id=f.id, detail=f"{f.name} · {words}")
     db.commit()
     return _out(db, user, f, link)
 

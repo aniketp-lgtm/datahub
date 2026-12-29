@@ -59,7 +59,7 @@ class SheetClient(GoogleSheets):
 
     def _grid(self, **params) -> dict:
         """Title, tabs, shown values and formulas in one request (one read of Google's limit)."""
-        fields = ("properties.title,sheets(properties(title,sheetType),"
+        fields = ("properties.title,sheets(properties(title,sheetType,tabColorStyle),"
                   "data(rowData(values(formattedValue,userEnteredValue(formulaValue)))))")
         return self._call("GET", "", params={"fields": fields, **params})
 
@@ -82,7 +82,11 @@ class SheetClient(GoogleSheets):
                 rows.append(line)
             while rows and not rows[-1]:
                 rows.pop()
-            tabs.append({"title": sheet["properties"]["title"], "rows": rows, "formulas": formulas})
+            tab = {"title": sheet["properties"]["title"], "rows": rows, "formulas": formulas}
+            rgb = sheet["properties"].get("tabColorStyle", {}).get("rgbColor")
+            if rgb is not None:
+                tab["color"] = "#" + "".join(f"{round(rgb.get(k, 0) * 255):02x}" for k in ("red", "green", "blue"))
+            tabs.append(tab)
         return got["properties"]["title"], tabs
 
     def cell(self, tab: str, row: int, col: int) -> tuple[str, bool]:
@@ -104,6 +108,10 @@ class SheetClient(GoogleSheets):
         """Separate cells, in one write."""
         self._call("POST", "/values:batchUpdate", json={"valueInputOption": "USER_ENTERED", "data": [
             {"range": _ref(tab, a1(r, c)), "values": [[v]]} for r, c, v in cells]})
+
+    def change_layout(self, request: dict) -> None:
+        """One change to rows, columns or tabs. Google keeps formulas and formatting in step."""
+        self._call("POST", ":batchUpdate", json={"requests": [request]})
 
     def append(self, tab: str, values: list[str]) -> None:
         # Google adds the row itself, so two people adding at once get two rows, never one over the other.
@@ -152,7 +160,8 @@ def _tidy(tabs: list[dict]) -> list[dict]:
         if cells > MAX_CELLS:
             raise SheetError("This sheet is too large to keep a copy of (more than 300,000 cells).")
         formulas = [[r, c] for r, c in t.get("formulas", []) if r < len(rows) and c < width]
-        out.append({"title": t["title"], "rows": rows, "formulas": formulas})
+        out.append({"title": t["title"], "rows": rows, "formulas": formulas,
+                    **({"color": t["color"]} if t.get("color") else {})})
     return out
 
 

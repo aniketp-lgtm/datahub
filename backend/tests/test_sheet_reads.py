@@ -35,3 +35,8 @@ def test_automatic_refresh_stops_near_the_limit(monkeypatch):
     registers._reads.extend([registers.time.monotonic()] * sheetlink.AUTO_READS)
     sheetlink.refresh_if_stale(None, None)          # returns without touching the database or Google
     registers._reads.clear()
+
+
+def test_tab_colour_is_read():
+    answer = {"properties": {"title": "B"}, "sheets": [{"properties": {"title": "A", "tabColorStyle": {"rgbColor": {"red": 1, "blue": 0.2}}}, "data": [{}]}]}
+    assert _client(answer, []).read()[1][0]["color"] == "#ff0033"
