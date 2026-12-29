@@ -30,7 +30,7 @@ def test_repeated_rows_are_shown_and_only_the_repeats_are_removed_as_a_new_versi
     fid = w.upload(w.emp, name="a.csv", content=csv(ASHA, VIK, ASHA, MEERA, MEERA, JOHN)).json()["id"]
     d = findings(w.pm, "repeated_rows")[0]
     side = w.pm.get(f"/api/duplicates/{d['id']}").json()["sides"][0]
-    assert [(r["no"], r["mark"]) for r in side["tabs"][0]["rows"]] == [(2, "keep"), (3, ""), (4, "dup"), (5, "keep"), (6, "dup"), (7, "")]
+    assert [(r["no"], r["mark"]) for r in side["tabs"][0]["rows"]] == [(2, "keep"), (4, "dup"), (5, "keep"), (6, "dup")]
     assert side["why_not"] == "" and side["tabs"][0]["removable"] == 2
     r = remove(w.pm, d, keep=[["Sheet", 6], ["Sheet", 3]])  # one repeat unticked; row 3 was never flagged
     assert r.status_code == 200 and r.json()["removed"] == 1

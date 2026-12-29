@@ -27,8 +27,9 @@ def repeats(sheets: list[Sheet]) -> dict:
                 first[k] = (s.name, no)
                 continue
             tab, row = first[k]
-            marks[(s.name, no)] = {"mark": "dup", "note": f"Same as row {row}" + ("" if tab == s.name else f" in “{tab}”")}
-            marks.setdefault((tab, row), {"mark": "keep", "note": "Stays"})
+            marks[(s.name, no)] = {"mark": "dup", "note": f"Same as row {row}" + ("" if tab == s.name else f" in “{tab}”"),
+                                   "group": row if tab == s.name else no}
+            marks.setdefault((tab, row), {"mark": "keep", "note": "Stays", "group": row})
     return marks
 
 
@@ -70,14 +71,18 @@ def conflicts(mine: list[Sheet], theirs: list[Sheet]) -> list[dict]:
 
 
 def tabs(sheets: list[Sheet], marks: dict, everything: bool) -> list[dict]:
-    """The tabs that hold a marked row: the marked rows with a few around them, or the whole tab."""
+    """The tabs that hold a marked row: repeats grouped with their first copy, other marked rows with a few around them,
+    or the whole tab."""
     out = []
     for s in sheets:
         at = [i for i, (no, _) in enumerate(s.rows) if (s.name, no) in marks]
         if not at:
             continue
+        grouped = any("group" in marks[(s.name, s.rows[i][0])] for i in at)
         if everything:
             wanted = range(len(s.rows))
+        elif grouped:  # repeats: each first copy with its repeats right under it, nothing in between
+            wanted = sorted(at, key=lambda i: (marks[(s.name, s.rows[i][0])]["group"], s.rows[i][0]))
         else:
             wanted = sorted({j for i in at for j in range(max(0, i - AROUND), min(len(s.rows), i + AROUND + 1))})
         rows = [{"no": s.rows[i][0], "cells": [c[:300] for c in s.rows[i][1]], "mark": "", "note": "",

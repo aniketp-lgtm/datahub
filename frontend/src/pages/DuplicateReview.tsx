@@ -3,7 +3,7 @@ import { Link, useNavigate, useParams } from "react-router-dom";
 import { api, day, Finding } from "../api";
 import { Status, useApp, useLoad } from "../ctx";
 
-type Row = { no: number; cells: string[]; mark: "" | "keep" | "dup" | "same" | "diff"; note: string };
+type Row = { no: number; cells: string[]; mark: "" | "keep" | "dup" | "same" | "diff"; note: string; group?: number };
 type Tab = { name: string; headers: string[]; rows: Row[]; total: number; cut: boolean; removable: number };
 type Side = { side: "file" | "other"; file: NonNullable<Finding["other"]>; version: number; why_not: string; warning: string; tabs: Tab[] };
 type Cell = { tab: string; no: number; cells: string[] };
@@ -61,21 +61,25 @@ export default function DuplicateReview() {
     </div>
   );
 
+  const noted = (t: Tab) => t.rows.some((r) => r.note);
+  // a divider between groups of repeats, or where rows of the sheet are left out
+  const apart = (a: Row, b: Row) => (!everything && b.group !== undefined ? a.group !== b.group : b.no > a.no + 1);
+
   const table = (s: Side, t: Tab) => (
     <table className="dupsheet grid-table">
-      <thead><tr><th aria-label="Remove" /><th>Row</th>{t.headers.map((h, i) => <th key={i}>{h}</th>)}<th /></tr></thead>
+      <thead><tr><th aria-label="Remove" /><th>Row</th>{noted(t) && <th />}{t.headers.map((h, i) => <th key={i}>{h}</th>)}</tr></thead>
       <tbody>
         {t.rows.map((row, i) => {
           const key = id(t.name, row.no);
           const flagged = row.mark === "dup" || row.mark === "same";
           return (
             <Fragment key={row.no}>
-              {i > 0 && row.no > t.rows[i - 1].no + 1 && <tr className="gap"><td colSpan={t.headers.length + 3}>⋯</td></tr>}
+              {i > 0 && apart(t.rows[i - 1], row) && <tr className="gap"><td colSpan={t.headers.length + 3} /></tr>}
               <tr className={row.mark === "keep" ? "keep" : flagged ? "dup" : ""}>
                 <td>{flagged && !s.why_not && <input type="checkbox" aria-label={`Remove row ${row.no}`} checked={!keep[s.side].has(key)} onChange={() => toggle(s.side, key)} />}</td>
                 <td className="num">{row.no}</td>
+                {noted(t) && <td className="note">{row.note}</td>}
                 {t.headers.map((_, j) => <td key={j} title={row.cells[j]}>{row.cells[j]}</td>)}
-                <td className="note">{row.note}</td>
               </tr>
             </Fragment>
           );
@@ -108,6 +112,8 @@ export default function DuplicateReview() {
 
           {d.kind === "row_conflict" ? (
             <>
+              <div className="small">Choose which file to remove the ticked rows from. Untick a row to leave it where it is.</div>
+              {d.sides.map((s) => <div key={s.side}>{actions(s)}</div>)}
               <div className="card scroll">
                 <table className="dupsheet grid-table">
                   <thead><tr><th aria-label="Remove" /><th>File</th><th>Row</th>{d.pairs[0]?.headers.map((h, i) => <th key={i}>{h}</th>)}</tr></thead>
@@ -133,14 +139,13 @@ export default function DuplicateReview() {
                 </table>
               </div>
               {d.pair_count > d.pairs.length && <div className="small">Showing {d.pairs.length} of {d.pair_count} records. The buttons cover all of them.</div>}
-              <div className="small">Choose which file to remove the ticked rows from. Untick a row to leave it where it is.</div>
-              {d.sides.map((s) => <div key={s.side}>{actions(s)}</div>)}
             </>
           ) : (
             <div className={d.sides.length > 1 ? "dupsides" : "stack"}>
               {d.sides.map((s) => (
                 <div key={s.side} className="stack" style={{ gap: 8, minWidth: 0 }}>
                   <div><strong><Link to={`/files/${s.file.id}`}>{s.file.name}</Link></strong> <span className="small">· {s.file.uploader} · {day(s.file.uploaded_at)}</span></div>
+                  {actions(s)}
                   {s.tabs.map((t) => (
                     <div key={t.name} className="stack" style={{ gap: 4 }}>
                       {t.name !== "Sheet" && <div className="small">Tab “{t.name}” · {t.total.toLocaleString()} rows</div>}
@@ -148,7 +153,6 @@ export default function DuplicateReview() {
                       {t.cut && <div className="small">Only the first {t.rows.length.toLocaleString()} rows are shown. The button still covers every flagged row.</div>}
                     </div>
                   ))}
-                  {actions(s)}
                 </div>
               ))}
             </div>
