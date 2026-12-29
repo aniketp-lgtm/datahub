@@ -43,7 +43,7 @@ def test_values_list_counts_blanks_and_follows_the_other_filters(w):
     cols = _setup(w)
     title, city = cols["Title"]["i"], cols["City"]["i"]
     v = _post(w.pm, w, "values", col=title)["values"]
-    assert [(x["v"].lower(), x["n"]) for x in v] == [("ceo", 1), ("director", 2), ("intern", 1), ("manager", 1), ("", 1)]
+    assert [(x["v"].lower(), x["n"]) for x in v] == [("director", 2), ("ceo", 1), ("intern", 1), ("manager", 1), ("", 1)]
     # another column's filter narrows the list; the column's own filter does not
     mine = {"col": title, "op": "in", "values": ["CEO"]}
     v = _post(w.pm, w, "values", col=title, filters=[mine, {"col": city, "op": "in", "values": ["Delhi"]}])["values"]

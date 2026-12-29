@@ -490,7 +490,7 @@ def values(entry: dict, q: str, filters: list[dict], col: int, find: str, reveal
             return (0, d.toordinal(), "")
         return (1, 0, k)
 
-    found.sort(key=order)
+    found.sort(key=lambda item: (-item[2], order(item)))  # most frequent first; equal counts in natural order
     out = []
     for _, v, n in found[:MAX_VALUES]:
         d = parse_date(v) if kind == "date" else None
