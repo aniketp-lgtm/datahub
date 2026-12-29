@@ -463,6 +463,85 @@ def _order(entry: dict, c: dict) -> list:
     return [norm(_text(entry, x, c)) or None for x in range(len(entry["sheet"].rows))]
 
 
+def _sorted(entry: dict, keep: list[int], usable: list[dict], sorts: list[dict]) -> list[int]:
+    by_index = {c["i"]: c for c in usable}
+    for s in reversed(sorts):  # stable sorts, the least important first
+        c = by_index.get(s.get("col"))
+        if c is None:
+            continue
+        order = _order(entry, c)
+        blank = [x for x in keep if order[x] is None]
+        rest = [x for x in keep if order[x] is not None]
+        rest.sort(key=lambda x: order[x], reverse=s.get("dir") == "desc")
+        keep = rest + blank  # empty cells last, whichever way it is sorted
+    return keep
+
+
+# ---------------- a selection of cells, rows and columns ----------------
+
+FILTER_VALUES = 500  # most different values "show only these" can take from a selection
+
+
+def _paste_safe(value: str) -> str:
+    """One cell for the clipboard: no tabs or line breaks, and nothing a spreadsheet would run as a formula."""
+    v = " ".join(value.split())
+    if v[:1] in ("=", "@") or (v[:1] in ("+", "-") and cm._number(v) is None and not re.match(r"^\+?[\d\s().-]+$", v)):
+        return "'" + v
+    return v
+
+
+def selection(entry: dict, q: str, filters: list[dict], sorts: list[dict], cols: list[int], blocks: list[dict],
+              order: list[int], reveal: bool, copy: bool = False) -> dict:
+    """What is selected: whole columns (`cols`, over every record the search and filters leave) together with blocks
+    of cells (row numbers × columns). Returns the figures for the summary bar, or with `copy` the text to paste."""
+    out = {"cells": 0, "rows": 0, "columns": 0, "records": 0, "filled": 0, "blank": 0, "unique": 0}
+    if entry["sheet"] is None:
+        return out
+    by_index = {c["i"]: c for c in entry["columns"]}
+    usable = [c for c in entry["columns"] if reveal or not c["sensitive"]]
+    keep, _ = _kept(entry, q, filters, usable)
+    kept = set(keep)
+    at = {no: i for i, (no, _) in enumerate(entry["sheet"].rows)}
+    picked: dict[int, set[int]] = {}  # column -> the row positions selected in it
+    for c in cols:
+        if c in by_index:
+            picked.setdefault(c, set()).update(kept)
+    for block in blocks:
+        rows = {at[n] for n in block.get("rows", []) if n in at and at[n] in kept}
+        for c in block.get("cols", []):
+            if c in by_index and rows:
+                picked.setdefault(c, set()).update(rows)
+    if not picked:
+        return out
+    chosen_rows = set().union(*picked.values())
+    place = {c: n for n, c in enumerate(order)}
+    columns = sorted(picked, key=lambda c: (place.get(c, len(place)), c))
+    shown = lambda i, c: _show(by_index[c], _text(entry, i, by_index[c]), reveal)
+    if copy:
+        lines = ["\t".join(_paste_safe(by_index[c]["name"]) for c in columns)] if cols else []  # headings with whole columns
+        for i in _sorted(entry, [x for x in keep if x in chosen_rows], usable, sorts):
+            lines.append("\t".join(_paste_safe(shown(i, c)) if i in picked[c] else "" for c in columns))
+        return {**out, "text": "\n".join(lines), "cells": sum(len(r) for r in picked.values()), "rows": len(chosen_rows)}
+    texts = [shown(i, c) for c in columns for i in picked[c]]
+    filled = [t for t in texts if t]
+    out.update(cells=len(texts), rows=len(chosen_rows), columns=len(columns), records=len(chosen_rows), filled=len(filled),
+               blank=len(texts) - len(filled), unique=len({norm(t) for t in filled}))
+    kinds = {column_type(entry, by_index[c]) for c in columns}
+    if kinds == {"number"}:
+        nums = [n for c in columns for i in picked[c] if (n := _numbers(entry, by_index[c])[i]) is not None]
+        if nums:
+            out["number"] = {"sum": sum(nums), "average": sum(nums) / len(nums), "min": min(nums), "max": max(nums)}
+    if kinds == {"date"}:
+        days = [d for c in columns for i in picked[c] for d in _dates(entry, by_index[c])[i]]
+        if days:
+            out["date"] = {"earliest": min(days).isoformat(), "latest": max(days).isoformat()}
+    if len(columns) == 1 and columns[0] in {c["i"] for c in usable}:  # for "show only these" and "leave these out"
+        found = list({norm(v): v for i in picked[columns[0]] for v in _cell_values(entry, i, by_index[columns[0]])}.values())
+        if len(found) <= FILTER_VALUES:
+            out["values"] = found
+    return out
+
+
 def values(entry: dict, q: str, filters: list[dict], col: int, find: str, reveal: bool) -> dict:
     """The values list of one column: every value with how many rows have it, after the search and the *other*
     columns' filters (as a spreadsheet does it). `find` narrows the list."""
@@ -509,16 +588,7 @@ def search(entry: dict, q: str, filters: list[dict], sort: dict | None, offset: 
     usable = [c for c in cols if reveal or not c["sensitive"]]  # what cannot be shown cannot be searched either
     own = [c for c in usable if not c.get("activity")]
     keep, words = _kept(entry, q, filters, usable)
-    by_index = {c["i"]: c for c in usable}
-    for s in reversed(sorts or ([sort] if sort else [])):  # stable sorts, the least important first
-        c = by_index.get(s.get("col"))
-        if c is None:
-            continue
-        order = _order(entry, c)
-        blank = [x for x in keep if order[x] is None]
-        rest = [x for x in keep if order[x] is not None]
-        rest.sort(key=lambda x: order[x], reverse=s.get("dir") == "desc")
-        keep = rest + blank  # empty cells last, whichever way it is sorted
+    keep = _sorted(entry, keep, usable, sorts or ([sort] if sort else []))
     page = keep[offset:offset + limit]
     def hits(x: int) -> list[int]:  # the columns of this row where a searched word was found
         if not words:

@@ -14,7 +14,7 @@ from ..db import get_db
 from ..models import AuditLog, File, MasterOverride, MasterSheet, Project, User, now
 from ..rows import norm
 from ..security import current_user, require_admin
-from .records import SearchIn, ValuesIn
+from .records import SearchIn, SelectIn, ValuesIn, selected
 
 router = APIRouter(prefix="/api", tags=["master sheet"])
 
@@ -122,6 +122,17 @@ def column_values(project_id: uuid.UUID, body: ValuesIn, view: str = Query(defau
         return {"values": [], "distinct": 0}
     return records.values(lib.entry(m, view), body.q, [x.model_dump() for x in body.filters], body.col, body.find,
                           perm.can_upload(db, user, project))
+
+
+@router.post("/projects/{project_id}/master/select")
+def select_cells(project_id: uuid.UUID, body: SelectIn, view: str = Query(default="people", max_length=20),
+                 user: User = Depends(current_user), db: Session = Depends(get_db)):
+    project = perm.get_project(db, user, project_id)
+    m = _light(db, project.id)
+    if m is None:
+        return {"cells": 0, "rows": 0, "columns": 0, "records": 0, "filled": 0, "blank": 0, "unique": 0}
+    return selected(db, user, lib.entry(m, view), body, perm.can_upload(db, user, project),
+                    f"master sheet ({view}) of {project.name}", project.id)
 
 
 @router.get("/projects/{project_id}/master/messages")
@@ -289,6 +300,15 @@ def values_combined(body: ValuesIn, projects: str = Query(max_length=8000), view
     if m is None:
         return {"values": [], "distinct": 0}
     return records.values(lib.entry(m, view), body.q, [x.model_dump() for x in body.filters], body.col, body.find, reveal)
+
+
+@router.post("/master/combined/select")
+def select_combined(body: SelectIn, projects: str = Query(max_length=8000), view: str = Query(default="people", max_length=20),
+                    user: User = Depends(current_user), db: Session = Depends(get_db)):
+    ps, m, _, _, reveal = _combined(db, user, projects)
+    if m is None:
+        return {"cells": 0, "rows": 0, "columns": 0, "records": 0, "filled": 0, "blank": 0, "unique": 0}
+    return selected(db, user, lib.entry(m, view), body, reveal, f"master sheet ({view}) of {_names(ps)}")
 
 
 @router.get("/master/combined/messages")

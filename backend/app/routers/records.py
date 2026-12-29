@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from .. import audit
 from .. import permissions as perm
 from .. import records as lib
 from ..db import get_db
@@ -54,6 +55,31 @@ class SearchIn(BaseModel):
 class ValuesIn(SearchIn):
     col: int
     find: str = Field(default="", max_length=200)
+
+
+class BlockIn(BaseModel):
+    rows: list[int] = Field(default_factory=list, max_length=200)
+    cols: list[int] = Field(default_factory=list, max_length=250)
+
+
+class SelectIn(SearchIn):
+    cols: list[int] = Field(default_factory=list, max_length=250)    # whole columns, over every filtered record
+    blocks: list[BlockIn] = Field(default_factory=list, max_length=60)
+    order: list[int] = Field(default_factory=list, max_length=250)   # the columns as they are on screen
+    copy_text: bool = False
+
+
+def selected(db: Session, user: User, entry: dict, body: SelectIn, reveal: bool, where: str, project_id=None) -> dict:
+    """Figures for a selection; copying it is for administrators (like downloading) and is logged."""
+    if body.copy_text and user.system_role != "admin":
+        raise HTTPException(403, "Only administrators can copy. Ask for a download instead.")
+    out = lib.selection(entry, body.q, [x.model_dump() for x in body.filters],
+                        [x.model_dump() for x in body.sorts] or ([body.sort.model_dump()] if body.sort else []),
+                        body.cols, [x.model_dump() for x in body.blocks], body.order, reveal, body.copy_text)
+    if body.copy_text and out.get("text"):
+        audit.log(db, user, "Cells copied", project_id=project_id, detail=f"{out['cells']} cells, {out['rows']} records · {where}")
+        db.commit()
+    return out
 
 
 def _all_sheets(db: Session, project_id) -> list[dict]:
@@ -138,6 +164,15 @@ def column_values(project_id: uuid.UUID, body: ValuesIn, user: User = Depends(cu
         return {"values": [], "distinct": 0}
     return lib.values(entry, body.q, [x.model_dump() for x in body.filters], body.col, body.find,
                       perm.can_upload(db, user, project))
+
+
+@router.post("/projects/{project_id}/records/select")
+def select_cells(project_id: uuid.UUID, body: SelectIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    project = perm.get_project(db, user, project_id)
+    _, f, entry, _ = _entry(db, project.id, body.file_id)
+    if f is None:
+        return {"cells": 0, "rows": 0, "columns": 0, "records": 0, "filled": 0, "blank": 0, "unique": 0}
+    return selected(db, user, entry, body, perm.can_upload(db, user, project), f.name, project.id)
 
 
 # ---------------- saved filter views (each person's own) ----------------

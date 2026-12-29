@@ -5,6 +5,7 @@ import { Status, useApp, useLoad } from "../ctx";
 import ColumnMenu from "../ColumnMenu";
 import SavedViews, { ViewState } from "../SavedViews";
 import { ColType, describe, Filter, Sort } from "../filters";
+import { Action, ContextMenu, copyText, request, SelectionBar, useFigures, useSelection } from "../Selection";
 
 type Col = { i: number; name: string; group: string; kind: "text" | "choice" | "number" | "date"; type?: ColType; filled: number; sensitive: boolean; activity?: boolean; values?: string[]; min?: number | string; max?: number | string };
 export type Info = {
@@ -14,6 +15,7 @@ export type Info = {
 type Row = { row: number; cells: string[]; hits: number[] };
 type Result = { total: number; rows: Row[] };
 const PAGE = 50;
+const WIDE = window.matchMedia("(min-width:701px)");  // selecting is for computers; on a phone a tap opens the record
 const escapeRe = (t: string) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /** Shows a cell with the searched words marked. */
@@ -34,7 +36,8 @@ export type MasterView = "people" | "companies" | "firmographics" | "messages";
 
 /** The searchable table. `mode` "master" shows the project's master sheet (merged, view-only) instead of one of its spreadsheets. */
 export function RecordsPanel({ projectId, projects = "", mode, view = "people", onLoaded }: { projectId: string; projects?: string; mode: "records" | "master"; view?: MasterView; onLoaded?: (d: Info) => void }) {
-  const { toast } = useApp();
+  const { toast, me } = useApp();
+  const isAdmin = me?.system_role === "admin";
   const master = mode === "master";
   const base = projects ? "/master/combined" : `/projects/${projectId}/${master ? "master" : "records"}`;
   const which = projects ? `&projects=${projects}` : "";  // several projects in one master sheet
@@ -84,6 +87,24 @@ export function RecordsPanel({ projectId, projects = "", mode, view = "people", 
     return () => { live = false; };
   }, [shown]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const [wide, setWide] = useState(WIDE.matches);
+  useEffect(() => { const f = () => setWide(WIDE.matches); WIDE.addEventListener("change", f); return () => WIDE.removeEventListener("change", f); }, []);
+  const [ctx, setCtx] = useState<{ x: number; y: number } | null>(null);
+  const shownIds = useRef<number[]>([]);   // the columns on screen, worked out below
+  const [ids, setIds] = useState<number[]>([]);
+  useEffect(() => { if (shownIds.current.join() !== ids.join()) setIds(shownIds.current); });
+  const pageRows = res?.rows ?? [];
+  const sel = useSelection(ids, pageRows.length, `${body}|${res?.rows[0]?.row ?? ""}`, `${base}|${vq}|${d?.file?.id ?? ""}|${ids.join()}`);
+  const scope = { file_id: master ? null : d?.file?.id ?? null, q: sent, filters, sorts };
+  const selectUrl = `${base}/select${vq ? `?${vq}` : ""}`;
+  const selected = wide && sel.any ? { ...scope, ...request(sel.picked, ids, pageRows.map((r) => r.row)) } : null;
+  const figures = useFigures(selectUrl, sel.dragging ? null : selected);
+  const copy = () => {
+    if (!selected) return;
+    if (!isAdmin) { toast("Only administrators can copy. Ask for a download instead."); return; }
+    copyText(selectUrl, selected).then(() => toast("Copied. Paste it into Excel or Google Sheets.")).catch((e) => toast(e.message || "Could not copy"));
+  };
+
   if (!d) return info.error ? <div className="card empty">{/not found/i.test(info.error) ? "This project was not found, or you do not have access to it." : info.error} <Link to="/">Back to projects</Link></div> : <Status error="" loading />;
   const cols = d.columns;
   const filtered = new Set(filters.map((f) => f.col));
@@ -99,6 +120,7 @@ export function RecordsPanel({ projectId, projects = "", mode, view = "people", 
     : [...firstColumns, ...cols.filter((c) => (filtered.has(c.i) || sorts.some((x) => x.col === c.i)) && !firstColumns.includes(c))];  // a column you filter or sort on is shown, to see why a row matched
   const pinned = cols.find((c) => c.i === frozen);
   const visible = pinned ? [pinned, ...chosen.filter((c) => c.i !== pinned.i)] : chosen;
+  shownIds.current = visible.map((c) => c.i);
   const byIndex = (i: number) => cols.find((c) => c.i === i)!;
   const typeOf = (c: Col): ColType => c.type ?? (c.kind === "number" || c.kind === "date" ? c.kind : "text");
   const words = sent.split(/\s+/).filter(Boolean);
@@ -135,6 +157,34 @@ export function RecordsPanel({ projectId, projects = "", mode, view = "people", 
     setQ(v.q ?? ""); setSent(v.q ?? ""); setPage(0);
   };
   const reset = () => { setFilters([]); setSorts([]); setPage(0); };
+
+  // what the right-click menu offers for the selection
+  const selectedCols = [...new Set([...sel.picked.cols, ...sel.picked.rects.flatMap((x) => ids.slice(Math.min(x.c1, x.c2), Math.max(x.c1, x.c2) + 1))])];
+  const activeCol = sel.active && byIndex(ids[sel.active.c]) ? byIndex(ids[sel.active.c]) : selectedCols.length ? byIndex(selectedCols[0]) : null;
+  const actions = (): Action[] => {
+    const list: Action[] = [];
+    if (isAdmin) list.push({ label: "Copy", run: copy }, "-");
+    if (figures?.values && selectedCols.length === 1) {
+      const col = selectedCols[0], values = figures.values;
+      list.push({ label: "Show only these values", run: () => apply(col, { col, op: "in", values }) },
+        { label: "Leave these values out", run: () => { const now = filters.find((f) => f.col === col); apply(col, { col, op: "not_in", values: [...new Set([...(now?.op === "not_in" ? now.values : []), ...values])] }); } });
+    }
+    if (activeCol && (d.can_reveal || !activeCol.sensitive)) {
+      const c = activeCol;
+      list.push({ label: `Sort by ${c.name} ↑`, run: () => sortColumn(c.i, "asc", false) }, { label: `Sort by ${c.name} ↓`, run: () => sortColumn(c.i, "desc", false) },
+        { label: `Filter ${c.name}…`, run: () => setMenu({ col: c.i, anchor: ctx ? new DOMRect(ctx.x, ctx.y, 0, 0) : null }) },
+        { label: frozen === c.i ? "Unfreeze column" : `Freeze ${c.name}`, run: () => setFrozen(frozen === c.i ? null : c.i) });
+    }
+    if (selectedCols.length && selectedCols.length < visible.length)
+      list.push({ label: selectedCols.length === 1 ? "Hide this column" : `Hide ${selectedCols.length} columns`, run: () => {
+        setHidden(new Set(cols.filter((c) => selectedCols.includes(c.i) || !visible.some((v) => v.i === c.i)).map((c) => c.i)));
+        if (frozen !== null && selectedCols.includes(frozen)) setFrozen(null);
+        sel.clear();
+      } });
+    if (sel.active && pageRows[sel.active.r]) list.push("-", { label: "Open this record", run: () => setShown(pageRows[sel.active!.r]) });
+    list.push({ label: "Clear selection", run: sel.clear });
+    return list;
+  };
   const total = res?.total ?? 0;
   const title = (r: Row) => {  // a record is headed by who or what it is about
     if (!master) return `Row ${r.row}`;
@@ -219,7 +269,7 @@ export function RecordsPanel({ projectId, projects = "", mode, view = "people", 
             {!d.can_reveal && cols.some((c) => c.sensitive) && <div className="small">Emails and phone numbers are shown partly hidden for people who can only view this project, and are not searched.</div>}
           </div>
 
-          <div className="card" style={{ overflow: "hidden", opacity: busy ? 0.7 : 1 }}>
+          <div className="card" style={{ opacity: busy ? 0.7 : 1 }}>
             <div className="row between pad" style={{ padding: "10px 14px" }}>
               <strong>{filters.length > 0 || sent ? `${total.toLocaleString()} of ${d.total.toLocaleString()} records` : `${total.toLocaleString()} ${total === 1 ? "record" : "records"}`}</strong>
               <div className="row">
@@ -228,30 +278,48 @@ export function RecordsPanel({ projectId, projects = "", mode, view = "people", 
                 <button className="btn sm" disabled={page + 1 >= pages} onClick={() => setPage(page + 1)}>Next</button>
               </div>
             </div>
-            <div className="scroll"><table className={pinned ? "frozen" : undefined}>
+            {wide && <div className="small selhint">Click or drag to select. Ctrl adds, Shift extends, right-click for actions, double-click opens a record.</div>}
+            <div className="scroll" tabIndex={wide ? 0 : undefined} onKeyDown={(e) => {
+              if (!wide || (e.target as HTMLElement).tagName === "BUTTON") return;
+              if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "c" && sel.any) { e.preventDefault(); copy(); }
+              else if (e.key === "Enter" && sel.active && pageRows[sel.active.r]) { e.preventDefault(); setShown(pageRows[sel.active.r]); }
+              else if (sel.key(e)) e.preventDefault();
+            }}><table className={[pinned ? "frozen" : "", wide ? "selectable" : ""].join(" ")}>
               <thead>
                 {groups.length > 0 && !pinned && <tr><th />{groups.map((g, i) => <th key={i} colSpan={g.n} className="small" style={{ textAlign: "left" }}>{g.name}</th>)}</tr>}
-                <tr><th>Row</th>{visible.map((c) => {
+                <tr><th>{wide ? <button type="button" className="cm-head" title="Select everything" onClick={sel.all}>Row</button> : "Row"}</th>{visible.map((c, n) => {
                   const by = sorts.find((x) => x.col === c.i);
                   const on = filtered.has(c.i);
                   const usable = d.can_reveal || !c.sensitive;
                   return (
-                    <th key={c.i} scope="col" aria-sort={by ? (by.dir === "asc" ? "ascending" : "descending") : "none"}>
-                      <button type="button" className={`cm-head${on ? " on" : ""}`} disabled={!usable} aria-label={`${c.name}: sort and filter${on ? " (filtered)" : ""}`} onClick={(e) => setMenu({ col: c.i, anchor: e.currentTarget.getBoundingClientRect() })}>
+                    <th key={c.i} scope="col" className={sel.picked.cols.includes(c.i) ? "sel" : undefined} aria-sort={by ? (by.dir === "asc" ? "ascending" : "descending") : "none"}
+                      onMouseDown={(e) => { if (wide && e.button === 0 && !(e.target as HTMLElement).closest(".cm-open")) { e.preventDefault(); (e.currentTarget.closest(".scroll") as HTMLElement).focus({ preventScroll: true }); sel.start("col", { r: 0, c: n }, e); } }}
+                      onMouseEnter={() => sel.drag({ r: 0, c: n })}
+                      onContextMenu={(e) => { if (!wide) return; e.preventDefault(); if (!sel.picked.cols.includes(c.i)) sel.start("col", { r: 0, c: n }, { shiftKey: false, ctrlKey: false, metaKey: false }); setCtx({ x: e.clientX, y: e.clientY }); }}>
+                      <span className={`cm-head${on ? " on" : ""}`}>
                         <span>{c.name}</span>{by && <span aria-hidden>{by.dir === "asc" ? "↑" : "↓"}</span>}
-                        {usable && (on ? <svg aria-hidden viewBox="0 0 16 16" width="13" height="13"><path d="M2 3h12L9.500 8.500V13l-3-1.500v-3z" fill="currentColor" /></svg> : <span aria-hidden className="cm-caret">▾</span>)}
-                      </button>
+                        {usable && <button type="button" className={`cm-open${on ? " on" : ""}`} aria-label={`${c.name}: sort and filter${on ? " (filtered)" : ""}`} onClick={(e) => setMenu({ col: c.i, anchor: e.currentTarget.getBoundingClientRect() })}>
+                          {on ? <svg aria-hidden viewBox="0 0 16 16" width="13" height="13"><path d="M2 3h12L9.500 8.500V13l-3-1.500v-3z" fill="currentColor" /></svg> : <span aria-hidden>▾</span>}
+                        </button>}
+                      </span>
                     </th>);
                 })}</tr>
               </thead>
               <tbody>
-                {(res?.rows ?? []).map((r) => (
-                  <tr key={r.row} onClick={() => setShown(r)} style={{ cursor: "pointer" }}>
-                    <td className="small num">{r.row}</td>
+                {pageRows.map((r, ri) => (
+                  <tr key={r.row} onClick={wide ? undefined : () => setShown(r)} onDoubleClick={wide ? () => setShown(r) : undefined} style={{ cursor: wide ? "cell" : "pointer" }}>
+                    <td className={`small num${wide ? " rowsel" : ""}${sel.hasRow(ri) ? " sel" : ""}`}
+                      onMouseDown={(e) => { if (wide && e.button === 0) { e.preventDefault(); (e.currentTarget.closest(".scroll") as HTMLElement).focus({ preventScroll: true }); sel.start("row", { r: ri, c: 0 }, e); } }}
+                      onMouseEnter={() => sel.drag({ r: ri, c: 0 })}
+                      onContextMenu={(e) => { if (!wide) return; e.preventDefault(); if (!sel.hasRow(ri)) sel.start("row", { r: ri, c: 0 }, { shiftKey: false, ctrlKey: false, metaKey: false }); setCtx({ x: e.clientX, y: e.clientY }); }}>{r.row}</td>
                     {visible.map((c, n) => {
                       const elsewhere = n === 0 ? r.hits.filter((h) => !visible.some((v) => v.i === h)) : [];
                       return (
-                        <td key={c.i} style={{ maxWidth: 280, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={r.cells[c.i]}>
+                        <td key={c.i} style={{ maxWidth: 280, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={r.cells[c.i]}
+                          className={wide ? [sel.has(ri, n) ? "sel" : "", sel.active?.r === ri && sel.active.c === n ? "act" : ""].join(" ") : undefined}
+                          onMouseDown={(e) => { if (wide && e.button === 0) { e.preventDefault(); (e.currentTarget.closest(".scroll") as HTMLElement).focus({ preventScroll: true }); sel.start("cell", { r: ri, c: n }, e); } }}
+                          onMouseEnter={() => sel.drag({ r: ri, c: n })}
+                          onContextMenu={(e) => { if (!wide) return; e.preventDefault(); if (!sel.has(ri, n)) sel.start("cell", { r: ri, c: n }, { shiftKey: false, ctrlKey: false, metaKey: false }); setCtx({ x: e.clientX, y: e.clientY }); }}>
                           {r.cells[c.i] ? <Hl text={r.cells[c.i]} words={wordsFor(c.i)} /> : <span className="small">—</span>}
                           {elsewhere.length > 0 && <div className="small">also found in: {elsewhere.map((h) => byIndex(h).name).join(", ")}</div>}
                         </td>
@@ -262,6 +330,7 @@ export function RecordsPanel({ projectId, projects = "", mode, view = "people", 
                 {res && res.rows.length === 0 && <tr><td colSpan={visible.length + 1} className="empty">No record matches. Try fewer words or remove a filter.</td></tr>}
               </tbody>
             </table></div>
+            {wide && sel.any && <SelectionBar figures={figures} onCopy={isAdmin ? copy : undefined} onMore={(x, y) => setCtx({ x, y })} onClear={sel.clear} />}
           </div>
         </>
       )}
@@ -273,6 +342,8 @@ export function RecordsPanel({ projectId, projects = "", mode, view = "people", 
           onApply={(f) => apply(menu.col, f)} onSort={(dir, add) => sortColumn(menu.col, dir, add)}
           onHide={() => hide(menu.col)} onFreeze={() => setFrozen(frozen === menu.col ? null : menu.col)} onClose={() => setMenu(null)} />
       )}
+
+      {ctx && <ContextMenu x={ctx.x} y={ctx.y} actions={actions()} onClose={() => setCtx(null)} />}
 
       <dialog ref={dlg} className="dlg" style={{ width: "min(560px, calc(100vw - 32px))" }} onClose={() => setShown(null)}>
         {shown && (
