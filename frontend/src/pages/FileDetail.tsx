@@ -1,10 +1,13 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, lazy, Suspense } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { api, day, FileRow, Finding, Folder, size, TYPE_LABEL, when } from "../api";
 import FindingCard from "../Finding";
 import Preview from "../Preview";
 import RequestDownload from "../RequestDownload";
 import SheetEditor from "../SheetEditor";
+// the full grid is large, so it is fetched only when a linked sheet is opened
+const SheetGrid = lazy(() => import("../SheetGrid"));
+const PHONE = window.matchMedia("(max-width:700px)");   // phones keep the simple editor
 import { Status, TypeTag, useApp, useLoad } from "../ctx";
 
 type Detail = FileRow & { versions: { version_no: number; size_bytes: number; uploaded_at: string; uploader: string }[]; text_preview: string | null; duplicates: Finding[] };
@@ -94,7 +97,7 @@ export default function FileDetail() {
       <div className="split">
         <div className="wide stack">
           {d.status === "ready" && !trashed
-            ? (d.linked ? <SheetEditor fileId={d.id} /> : <Preview key={`${d.id}-${d.current_version}`} fileId={d.id} name={d.name} />)
+            ? (d.linked ? (PHONE.matches ? <SheetEditor fileId={d.id} /> : <Suspense fallback={<div className="card skel" role="status" aria-label="Loading"><i /><i /><i /></div>}><SheetGrid key={d.id} fileId={d.id} /></Suspense>) : <Preview key={`${d.id}-${d.current_version}`} fileId={d.id} name={d.name} />)
             : <div className="card empty">{d.status === "processing" ? "Still processing…" : trashed ? "Restore the file to preview it." : "No preview."}</div>}
           {d.file_type === "audio" && <div className="small">Audio transcription is not switched on yet, so this file is found by name and tags only.</div>}
           {d.extraction_failed && d.file_type !== "audio" && <div className="small">The text of this file could not be read, so it is found by name and tags only.</div>}

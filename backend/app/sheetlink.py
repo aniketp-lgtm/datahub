@@ -100,6 +100,11 @@ class SheetClient(GoogleSheets):
         self._call("PUT", f"/values/{_ref(tab, a1(row, col))}", params={"valueInputOption": "USER_ENTERED"},
                    json={"values": values})
 
+    def set_cells(self, tab: str, cells: list[tuple[int, int, str]]) -> None:
+        """Separate cells, in one write."""
+        self._call("POST", "/values:batchUpdate", json={"valueInputOption": "USER_ENTERED", "data": [
+            {"range": _ref(tab, a1(r, c)), "values": [[v]]} for r, c, v in cells]})
+
     def append(self, tab: str, values: list[str]) -> None:
         # Google adds the row itself, so two people adding at once get two rows, never one over the other.
         self._call("POST", f"/values/{_ref(tab)}:append",

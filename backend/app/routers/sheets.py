@@ -46,6 +46,18 @@ class PasteIn(BaseModel):
     expected: list[list[str]] = Field(max_length=1000)   # what the person saw in those cells
 
 
+class ChangeIn(BaseModel):
+    row: int = Field(ge=0, lt=sheetlink.MAX_ROWS)
+    col: int = Field(ge=0, lt=sheetlink.MAX_COLS)
+    expected: str          # what the person saw there
+    value: str
+
+
+class EditIn(BaseModel):
+    tab: str
+    cells: list[ChangeIn] = Field(min_length=1, max_length=10000)
+
+
 def _short(text: str) -> str:
     return text if len(text) <= 80 else text[:77] + "…"
 
@@ -233,6 +245,46 @@ def paste_block(file_id: uuid.UUID, body: PasteIn, user: User = Depends(current_
     sheetlink.refresh(db, link, client)
     audit.log(db, user, "Cells pasted into sheet", project_id=f.project_id, file_id=f.id,
               detail=f"{f.name} · {body.tab}!{sheetlink.a1(body.row, body.col)}: {len(values)} × {width} cells")
+    db.commit()
+    return _out(db, user, f, link)
+
+
+@router.post("/files/{file_id}/sheet/edit")
+def edit_cells(file_id: uuid.UUID, body: EditIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """Changes any set of cells in one tab. Nothing is written if one holds a formula or has changed since it was seen."""
+    f, _ = _link(db, user, file_id, to_edit=True)
+    if any(c.value.strip().startswith("=") for c in body.cells):
+        raise HTTPException(400, "Formulas cannot be entered from DataHub yet.")
+    try:
+        writes = [(c.row, c.col, sheetlink.pasted_value(c.value)) for c in body.cells]
+    except sheetlink.SheetError as exc:
+        raise HTTPException(400, str(exc))
+    link = sheetlink.lock(db, f.id, wait=True)
+    try:
+        client = sheetlink.make_client(link.sheet_id)
+        tab = next((t for t in client.read()[1] if t["title"] == body.tab), None)
+        if tab is None:
+            raise HTTPException(409, {"kind": "moved", "message": "That tab is no longer in the sheet. Refresh and try again."})
+        formulas = {(r, c) for r, c in tab["formulas"]}
+        rows = tab["rows"]
+        for c in body.cells:
+            where = sheetlink.a1(c.row, c.col)
+            if (c.row, c.col) in formulas:
+                raise HTTPException(409, {"kind": "formula", "message": f"{where} holds a formula. Nothing was changed."})
+            if (str(rows[c.row][c.col]) if c.row < len(rows) and c.col < len(rows[c.row]) else "") != c.expected:
+                raise HTTPException(409, {"kind": "changed", "message": f"{where} was changed by someone else, so your change was not saved. The sheet now shows theirs."})
+        client.set_cells(body.tab, writes)
+    except (sheetlink.SheetError, RegisterError) as exc:
+        raise HTTPException(502, str(exc))
+    sheetlink.refresh(db, link, client)
+    first = body.cells[0]
+    at = f"{f.name} · {body.tab}!{sheetlink.a1(first.row, first.col)}"
+    if len(body.cells) == 1:
+        audit.log(db, user, "Sheet cell edited", project_id=f.project_id, file_id=f.id,
+                  detail=f"{at}: “{_short(first.expected)}” → “{_short(first.value)}”")
+    else:
+        audit.log(db, user, "Sheet cells edited", project_id=f.project_id, file_id=f.id,
+                  detail=f"{at} and {len(body.cells) - 1} more")
     db.commit()
     return _out(db, user, f, link)
 

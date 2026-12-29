@@ -44,6 +44,10 @@ class FakeGoogle:
             rows[row + i] += [""] * (col + len(line) - len(rows[row + i]))
             rows[row + i][col:col + len(line)] = [v.removeprefix("'") for v in line]
 
+    def set_cells(self, tab, cells):
+        for r, c, v in cells:
+            self.set_block(tab, r, c, [[v]])
+
     def append(self, tab, values):
         self.book["tabs"][tab].append(list(values))
 
@@ -218,3 +222,21 @@ def test_pasted_values():
     p = sheetlink.pasted_value
     assert p("=A1") == "'=A1" and p("+91 98765 43210") == "'+91 98765 43210" and p("007") == "'007"
     assert p("-5") == "-5" and p("1,23,000") == "1,23,000" and p("0") == "0"
+
+
+def change(client, fid, cells, tab="People"):
+    return client.post(f"/api/files/{fid}/sheet/edit", json={"tab": tab, "cells": [
+        {"row": r, "col": c, "expected": e, "value": v} for r, c, e, v in cells]})
+
+
+def test_editing_separate_cells_is_all_or_nothing(w, google):
+    fid = link(w).json()["id"]
+    d = change(w.emp, fid, [(1, 1, "Engines Ltd", "0098"), (4, 0, "", "Cy")])
+    assert d.status_code == 200, d.text
+    assert google["tabs"]["People"][1][1] == "0098" and google["tabs"]["People"][4][0] == "Cy"
+    before = [list(r) for r in google["tabs"]["People"]]
+    assert change(w.emp, fid, [(1, 0, "Ada Lovelace", "X"), (2, 0, "stale", "Y")]).status_code == 409
+    assert change(w.emp, fid, [(1, 0, "Ada Lovelace", "=1+1")]).status_code == 400
+    assert change(w.emp, fid, [(2, 1, "=SUM(B2:B2)", "9")], tab="Totals").status_code == 409
+    assert google["tabs"]["People"] == before
+    assert change(w.outsider, fid, [(1, 0, "Ada Lovelace", "X")]).status_code == 404
