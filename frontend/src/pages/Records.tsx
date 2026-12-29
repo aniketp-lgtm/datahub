@@ -2,13 +2,15 @@ import { useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { api } from "../api";
 import { Status, useApp, useLoad } from "../ctx";
+import ColumnMenu from "../ColumnMenu";
+import SavedViews, { ViewState } from "../SavedViews";
+import { ColType, describe, Filter, Sort } from "../filters";
 
-type Col = { i: number; name: string; group: string; kind: "text" | "choice" | "number" | "date"; filled: number; sensitive: boolean; activity?: boolean; values?: string[]; min?: number | string; max?: number | string };
+type Col = { i: number; name: string; group: string; kind: "text" | "choice" | "number" | "date"; type?: ColType; filled: number; sensitive: boolean; activity?: boolean; values?: string[]; min?: number | string; max?: number | string };
 export type Info = {
   project: { id: string; name: string }; can_reveal: boolean; sources: { id: string; name: string; note: string }[];
   file: { id: string; name: string } | null; tab: string; others: string[]; activity: { tab: string; rows: number; linked: number; note: string }[]; columns: Col[]; total: number; problems: string[]; master?: any; can_rebuild?: boolean;
 };
-type Filter = { col: number; op: "in" | "range" | "contains" | "dates"; values: string[]; min: number | null; max: number | null; text: string; after: string; before: string };
 type Row = { row: number; cells: string[]; hits: number[] };
 type Result = { total: number; rows: Row[] };
 const PAGE = 50;
@@ -20,41 +22,6 @@ function Hl({ text, words }: { text: string; words: string[] }) {
   const parts = text.split(new RegExp(`(${words.map(escapeRe).join("|")})`, "ig"));
   return <>{parts.map((p, i) => (i % 2 ? <mark key={i}>{p}</mark> : p))}</>;
 }
-
-function FilterEditor({ col, value, onChange, onDone }: { col: Col; value: Filter; onChange: (f: Filter) => void; onDone: () => void }) {
-  return (
-    <div className="card pad stack" style={{ gap: 8, minWidth: 240, maxWidth: 340, position: "absolute", zIndex: 5, boxShadow: "var(--shadow-pop)" }}>
-      <strong>{col.name}</strong>
-      {col.kind === "choice" && (
-        <div className="stack" style={{ gap: 4, maxHeight: 220, overflow: "auto" }}>
-          {(col.values ?? []).map((v) => (
-            <label key={v} className="row" style={{ gap: 8 }}>
-              <input type="checkbox" checked={value.values.includes(v)} onChange={(e) => onChange({ ...value, values: e.target.checked ? [...value.values, v] : value.values.filter((x) => x !== v) })} />
-              {v}
-            </label>
-          ))}
-        </div>
-      )}
-      {col.kind === "number" && (
-        <div className="row">
-          <input type="number" aria-label="From" placeholder={`from ${col.min}`} value={value.min ?? ""} onChange={(e) => onChange({ ...value, min: e.target.value === "" ? null : Number(e.target.value) })} />
-          <input type="number" aria-label="To" placeholder={`to ${col.max}`} value={value.max ?? ""} onChange={(e) => onChange({ ...value, max: e.target.value === "" ? null : Number(e.target.value) })} />
-        </div>
-      )}
-      {col.kind === "date" && (
-        <div className="stack" style={{ gap: 6 }}>
-          <label className="small">From<input type="date" min={String(col.min)} max={String(col.max)} value={value.after} onChange={(e) => onChange({ ...value, after: e.target.value })} /></label>
-          <label className="small">To<input type="date" min={String(col.min)} max={String(col.max)} value={value.before} onChange={(e) => onChange({ ...value, before: e.target.value })} /></label>
-        </div>
-      )}
-      {col.kind === "text" && <input type="text" autoFocus aria-label="Contains" placeholder="contains…" value={value.text} onChange={(e) => onChange({ ...value, text: e.target.value })} onKeyDown={(e) => e.key === "Enter" && onDone()} />}
-      <div><button className="btn sm" onClick={onDone}>Done</button></div>
-    </div>
-  );
-}
-
-const active = (f: Filter) => (f.op === "in" ? f.values.length > 0 : f.op === "range" ? f.min !== null || f.max !== null : f.op === "dates" ? f.after !== "" || f.before !== "" : f.text.trim() !== "");
-const describe = (f: Filter, c: Col) => (f.op === "in" ? `${c.name}: ${f.values.join(", ")}` : f.op === "range" ? `${c.name}: ${f.min ?? "…"} to ${f.max ?? "…"}` : f.op === "dates" ? `${c.name}: ${f.after || "…"} to ${f.before || "…"}` : `${c.name} contains “${f.text}”`);
 
 type Thread = { messages: { stage?: string; date: string; status: string; message: string; reply?: string; note?: string; also?: string[]; file: string; tab: string; row: number }[]; sources: [string, string, number][] };
 
@@ -77,8 +44,9 @@ export function RecordsPanel({ projectId, mode, view = "people", onLoaded }: { p
   const [q, setQ] = useState("");
   const [sent, setSent] = useState("");
   const [filters, setFilters] = useState<Filter[]>([]);
-  const [open, setOpen] = useState<number | null>(null);
-  const [sort, setSort] = useState<{ col: number; dir: "asc" | "desc" } | null>(null);
+  const [menu, setMenu] = useState<{ col: number; anchor: DOMRect | null } | null>(null);
+  const [sorts, setSorts] = useState<Sort[]>([]);
+  const [frozen, setFrozen] = useState<number | null>(null);
   const [page, setPage] = useState(0);
   const [hidden, setHidden] = useState<Set<number> | null>(null);
   const [res, setRes] = useState<Result | null>(null);
@@ -87,8 +55,8 @@ export function RecordsPanel({ projectId, mode, view = "people", onLoaded }: { p
   const dlg = useRef<HTMLDialogElement>(null);
 
   useEffect(() => { const t = setTimeout(() => { setSent(q); setPage(0); }, 250); return () => clearTimeout(t); }, [q]);
-  useEffect(() => { setFilters([]); setSort(null); setPage(0); setHidden(null); setQ(""); }, [d?.file?.id]);
-  const body = JSON.stringify({ file_id: d?.file?.id ?? null, q: sent, sort, offset: page * PAGE, limit: PAGE, filters: filters.filter(active) });
+  useEffect(() => { setFilters([]); setSorts([]); setFrozen(null); setMenu(null); setPage(0); setHidden(null); setQ(""); }, [d?.file?.id, view]);
+  const body = JSON.stringify({ file_id: d?.file?.id ?? null, q: sent, sorts, offset: page * PAGE, limit: PAGE, filters });
   useEffect(() => {
     if (!d?.file) return;
     let live = true;
@@ -115,27 +83,55 @@ export function RecordsPanel({ projectId, mode, view = "people", onLoaded }: { p
 
   if (!d) return info.error ? <div className="card empty">{/not found/i.test(info.error) ? "This project was not found, or you do not have access to it." : info.error} <Link to="/">Back to projects</Link></div> : <Status error="" loading />;
   const cols = d.columns;
-  const filtered = new Set(filters.filter(active).map((f) => f.col));
+  const filtered = new Set(filters.map((f) => f.col));
   const pick = (g: string, n: number) => cols.filter((c) => c.group === g && c.filled > 0).slice(0, n);  // in the master the main columns are always shown, as long as something is in them
   const firstColumns = master
     ? view === "companies"
       ? [...cols.filter((c) => c.name === "ID"), ...pick("Firmographics", 4), ...cols.filter((c) => c.group === "Outreach")]
       : [...cols.filter((c) => c.name === "ID"), ...pick("Person", 3), ...pick("Firmographics", 3), ...cols.filter((c) => ["Messages", "Replies", "Latest status", "Completeness %"].includes(c.name))]
     : cols.filter((c) => !c.activity && c.filled >= 0.3).slice(0, 8);
-  const visible = hidden ? cols.filter((c) => !hidden.has(c.i) || filtered.has(c.i)).slice(0, 200)
-    : [...firstColumns, ...cols.filter((c) => c.activity && filtered.has(c.i))];  // an activity column you filter on is shown, to see why a row matched
+  const chosen = hidden ? cols.filter((c) => !hidden.has(c.i)).slice(0, 200)
+    : [...firstColumns, ...cols.filter((c) => (filtered.has(c.i) || sorts.some((x) => x.col === c.i)) && !firstColumns.includes(c))];  // a column you filter or sort on is shown, to see why a row matched
+  const pinned = cols.find((c) => c.i === frozen);
+  const visible = pinned ? [pinned, ...chosen.filter((c) => c.i !== pinned.i)] : chosen;
   const byIndex = (i: number) => cols.find((c) => c.i === i)!;
-  const setFilter = (f: Filter) => setFilters((all) => [...all.filter((x) => x.col !== f.col), f]);
-  const addFilter = (i: number) => {
-    const c = byIndex(i);
-    if (!filters.some((x) => x.col === i)) setFilter({ col: i, op: c.kind === "choice" ? "in" : c.kind === "number" ? "range" : c.kind === "date" ? "dates" : "contains", values: [], min: null, max: null, text: "", after: "", before: "" });
-    setOpen(i);
-  };
+  const typeOf = (c: Col): ColType => c.type ?? (c.kind === "number" || c.kind === "date" ? c.kind : "text");
   const words = sent.split(/\s+/).filter(Boolean);
-  const wordsFor = (i: number) => { const f = filters.find((x) => x.col === i && x.op === "contains" && x.text.trim()); return f ? [...words, f.text.trim()] : words; };
+  const wordsFor = (i: number) => {
+    const f = filters.find((x) => x.col === i);
+    const extra = f?.op === "cond" ? f.conds.filter((c) => c.op === "contains" && typeOf(byIndex(i)) === "text").map((c) => c.a.trim()).filter(Boolean) : [];
+    return extra.length ? [...words, ...extra] : words;
+  };
+  const apply = (col: number, f: Filter | null) => { setFilters((all) => [...all.filter((x) => x.col !== col), ...(f ? [f] : [])]); setPage(0); };
+  const sortColumn = (col: number, dir: "asc" | "desc" | null, add: boolean) => {
+    setSorts((all) => {
+      const next = dir ? { col, dir } : null;
+      if (!add) return next ? [next] : all.filter((x) => x.col !== col);
+      return [...all.filter((x) => x.col !== col), ...(next ? [next] : [])].slice(-5);
+    });
+    setPage(0);
+  };
+  const hide = (i: number) => {
+    setHidden(new Set(cols.filter((c) => c.i === i || !visible.some((v) => v.i === c.i)).map((c) => c.i)));
+    if (frozen === i) setFrozen(null);
+  };
+  // saved views keep columns by name, so they still fit after the sheet changes
+  const state = (): ViewState => ({
+    q, frozen: pinned?.name ?? null, columns: hidden ? visible.map((c) => c.name) : null,
+    filters: filters.map((f) => ({ ...f, col: byIndex(f.col).name })), sorts: sorts.map((x) => ({ col: byIndex(x.col).name, dir: x.dir })),
+  });
+  const openView = (v: ViewState) => {
+    const at = (name: string) => cols.find((c) => c.name === name && (d.can_reveal || !c.sensitive))?.i;
+    const known = <T extends { col: string }>(list: T[]) => list.flatMap((x) => (at(x.col) === undefined ? [] : [{ ...x, col: at(x.col)! }]));
+    setFilters(known(v.filters ?? []) as Filter[]);
+    setSorts(known(v.sorts ?? []) as Sort[]);
+    setFrozen(v.frozen ? at(v.frozen) ?? null : null);
+    setHidden(v.columns ? new Set(cols.filter((c) => !v.columns!.includes(c.name)).map((c) => c.i)) : null);
+    setQ(v.q ?? ""); setSent(v.q ?? ""); setPage(0);
+  };
+  const reset = () => { setFilters([]); setSorts([]); setPage(0); };
   const total = res?.total ?? 0;
   const pages = Math.max(1, Math.ceil(total / PAGE));
-  const sortBy = (i: number) => { setSort((s) => (s?.col === i ? (s.dir === "asc" ? { col: i, dir: "desc" } : null) : { col: i, dir: "asc" })); setPage(0); };
   const groups = visible.some((c) => c.group) ? visible.reduce<{ name: string; n: number }[]>((acc, c) => { const last = acc[acc.length - 1]; if (last && last.name === c.group) last.n++; else acc.push({ name: c.group, n: 1 }); return acc; }, []) : [];
 
   return (
@@ -168,8 +164,8 @@ export function RecordsPanel({ projectId, mode, view = "people", onLoaded }: { p
           <div className="card pad stack" style={{ gap: 10 }}>
             <div className="row" style={{ flexWrap: "wrap" }}>
               <input type="search" style={{ flex: "1 1 280px" }} aria-label="Search all columns" placeholder="Search every column… (every word must match)" value={q} onChange={(e) => setQ(e.target.value)} />
-              <select aria-label="Add a filter" value="" onChange={(e) => e.target.value !== "" && addFilter(Number(e.target.value))}>
-                <option value="">Add a filter…</option>
+              <select aria-label="Filter or sort a column" value="" onChange={(e) => e.target.value !== "" && setMenu({ col: Number(e.target.value), anchor: e.target.getBoundingClientRect() })}>
+                <option value="">Filter or sort a column…</option>
                 <optgroup label={`Columns of ${d.tab}`}>
                   {cols.filter((c) => !c.activity && (d.can_reveal || !c.sensitive)).map((c) => <option key={c.i} value={c.i}>{c.group ? `${c.group} · ` : ""}{c.name}</option>)}
                 </optgroup>
@@ -191,20 +187,22 @@ export function RecordsPanel({ projectId, mode, view = "people", onLoaded }: { p
                 </div>
               </details>
             </div>
-            {filters.filter(active).length > 0 && (
+            <SavedViews projectId={d.project.id} scope={master ? view : "records"} current={state} onOpen={openView} />
+            {(filters.length > 0 || sorts.length > 0) && (
               <div className="row" style={{ flexWrap: "wrap", gap: 6 }}>
-                {filters.filter(active).map((f) => (
-                  <span key={f.col} className="chip on">
-                    <span onClick={() => setOpen(f.col)} style={{ cursor: "pointer" }}>{describe(f, byIndex(f.col))}</span>{" "}
-                    <button className="linkish" aria-label={`Remove filter ${byIndex(f.col).name}`} onClick={() => setFilters((all) => all.filter((x) => x.col !== f.col))}>×</button>
+                {filters.map((f) => (
+                  <span key={f.col} className="chip on cm-chip">
+                    <button type="button" className="linkish" onClick={(e) => setMenu({ col: f.col, anchor: e.currentTarget.getBoundingClientRect() })}>{describe(f, byIndex(f.col).name, typeOf(byIndex(f.col)))}</button>
+                    <button type="button" className="linkish" aria-label={`Remove filter ${byIndex(f.col).name}`} onClick={() => apply(f.col, null)}>×</button>
                   </span>
                 ))}
-                <button className="btn sm" onClick={() => setFilters([])}>Clear filters</button>
-              </div>
-            )}
-            {open !== null && filters.find((f) => f.col === open) && (
-              <div style={{ position: "relative" }}>
-                <FilterEditor col={byIndex(open)} value={filters.find((f) => f.col === open)!} onChange={(f) => { setFilter(f); setPage(0); }} onDone={() => { setOpen(null); setFilters((all) => all.filter(active)); }} />
+                {sorts.map((x, n) => (
+                  <span key={`s${x.col}`} className="chip cm-chip">
+                    <span>{n ? "then" : "Sorted by"} {byIndex(x.col).name} {x.dir === "asc" ? "↑" : "↓"}</span>
+                    <button type="button" className="linkish" aria-label={`Stop sorting by ${byIndex(x.col).name}`} onClick={() => sortColumn(x.col, null, true)}>×</button>
+                  </span>
+                ))}
+                <button className="btn sm" onClick={reset}>Clear all</button>
               </div>
             )}
             {!d.can_reveal && cols.some((c) => c.sensitive) && <div className="small">Emails and phone numbers are shown partly hidden for people who can only view this project, and are not searched.</div>}
@@ -212,20 +210,28 @@ export function RecordsPanel({ projectId, mode, view = "people", onLoaded }: { p
 
           <div className="card" style={{ overflow: "hidden", opacity: busy ? 0.7 : 1 }}>
             <div className="row between pad" style={{ padding: "10px 14px" }}>
-              <strong>{total.toLocaleString()} {total === 1 ? "record" : "records"}</strong>
+              <strong>{filters.length > 0 || sent ? `${total.toLocaleString()} of ${d.total.toLocaleString()} records` : `${total.toLocaleString()} ${total === 1 ? "record" : "records"}`}</strong>
               <div className="row">
                 <button className="btn sm" disabled={page === 0} onClick={() => setPage(page - 1)}>Previous</button>
                 <span className="small">Page {page + 1} of {pages}</span>
                 <button className="btn sm" disabled={page + 1 >= pages} onClick={() => setPage(page + 1)}>Next</button>
               </div>
             </div>
-            <div className="scroll"><table>
+            <div className="scroll"><table className={pinned ? "frozen" : undefined}>
               <thead>
-                {groups.length > 0 && <tr><th />{groups.map((g, i) => <th key={i} colSpan={g.n} className="small" style={{ textAlign: "left" }}>{g.name}</th>)}</tr>}
-                <tr><th>Row</th>{visible.map((c) => (
-                  <th key={c.i} scope="col" aria-sort={sort?.col === c.i ? (sort.dir === "asc" ? "ascending" : "descending") : "none"}>
-                    <button className="linkish" onClick={() => sortBy(c.i)}>{c.name}{sort?.col === c.i ? (sort.dir === "asc" ? " ▲" : " ▼") : ""}</button>
-                  </th>))}</tr>
+                {groups.length > 0 && !pinned && <tr><th />{groups.map((g, i) => <th key={i} colSpan={g.n} className="small" style={{ textAlign: "left" }}>{g.name}</th>)}</tr>}
+                <tr><th>Row</th>{visible.map((c) => {
+                  const by = sorts.find((x) => x.col === c.i);
+                  const on = filtered.has(c.i);
+                  const usable = d.can_reveal || !c.sensitive;
+                  return (
+                    <th key={c.i} scope="col" aria-sort={by ? (by.dir === "asc" ? "ascending" : "descending") : "none"}>
+                      <button type="button" className={`cm-head${on ? " on" : ""}`} disabled={!usable} aria-label={`${c.name}: sort and filter${on ? " (filtered)" : ""}`} onClick={(e) => setMenu({ col: c.i, anchor: e.currentTarget.getBoundingClientRect() })}>
+                        <span>{c.name}</span>{by && <span aria-hidden>{by.dir === "asc" ? "↑" : "↓"}</span>}
+                        {usable && (on ? <svg aria-hidden viewBox="0 0 16 16" width="13" height="13"><path d="M2 3h12L9.500 8.500V13l-3-1.500v-3z" fill="currentColor" /></svg> : <span aria-hidden className="cm-caret">▾</span>)}
+                      </button>
+                    </th>);
+                })}</tr>
               </thead>
               <tbody>
                 {(res?.rows ?? []).map((r) => (
@@ -247,6 +253,14 @@ export function RecordsPanel({ projectId, mode, view = "people", onLoaded }: { p
             </table></div>
           </div>
         </>
+      )}
+
+      {menu && byIndex(menu.col) && (
+        <ColumnMenu key={menu.col} col={{ i: menu.col, name: byIndex(menu.col).name, type: typeOf(byIndex(menu.col)) }} anchor={menu.anchor}
+          filter={filters.find((f) => f.col === menu.col)} sorts={sorts} frozen={frozen === menu.col} canValues={!!d.can_reveal || !byIndex(menu.col).sensitive}
+          url={`${base}/values${vq ? `?${vq}` : ""}`} body={{ file_id: d.file?.id ?? null, q: sent, filters }}
+          onApply={(f) => apply(menu.col, f)} onSort={(dir, add) => sortColumn(menu.col, dir, add)}
+          onHide={() => hide(menu.col)} onFreeze={() => setFrozen(frozen === menu.col ? null : menu.col)} onClose={() => setMenu(null)} />
       )}
 
       <dialog ref={dlg} className="dlg" style={{ width: "min(560px, calc(100vw - 32px))" }} onClose={() => setShown(null)}>

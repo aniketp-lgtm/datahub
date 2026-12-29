@@ -97,6 +97,16 @@ class ProjectPin(Base):
     project_id: Mapped[uuid.UUID] = fk("projects.id", primary_key=True, ondelete="CASCADE")
 
 
+class SavedView(Base):
+    """A named set of filters and sorts a person keeps for one table of a project."""
+    __tablename__ = "saved_views"
+    user_id: Mapped[uuid.UUID] = fk("users.id", primary_key=True, ondelete="CASCADE")
+    project_id: Mapped[uuid.UUID] = fk("projects.id", primary_key=True, ondelete="CASCADE")
+    scope: Mapped[str] = mapped_column(String(20), primary_key=True)  # people, companies or records
+    name: Mapped[str] = mapped_column(String(60), primary_key=True)
+    state = mapped_column(JSONB, nullable=False)
+
+
 class ProjectAccess(Base):
     __tablename__ = "project_access"
     user_id: Mapped[uuid.UUID] = fk("users.id", primary_key=True, ondelete="CASCADE")

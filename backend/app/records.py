@@ -2,7 +2,7 @@
 import re
 import threading
 from collections import OrderedDict
-from datetime import date, datetime
+from datetime import date, datetime, timedelta, timezone
 
 from . import sheetutil as cm
 from .contacts import mask_email, mask_phone
@@ -263,6 +263,154 @@ def _text(entry: dict, idx: int, c: dict) -> str:
     return v["shown"][idx] if v else entry["sheet"].rows[idx][1][c["i"]]
 
 
+# ---------------- filtering like a spreadsheet: values lists, conditions, several sort columns ----------------
+
+MAX_VALUES = 5000
+
+
+def today() -> date:
+    return (datetime.now(timezone.utc) + timedelta(hours=5, minutes=30)).date()  # the team works on Indian time
+
+
+def column_type(entry: dict, c: dict) -> str:
+    """text, number or date: which conditions the column offers. Worked out from what is in it, once."""
+    types = entry.setdefault("types", {})
+    if c["i"] not in types:
+        kind = c["kind"] if c["kind"] in ("number", "date") else "text"
+        if kind == "text" and not c.get("activity") and not c["sensitive"] and not cm._ID.search(norm(c["name"])):
+            values = [cells[c["i"]] for _, cells in entry["sheet"].rows if cells[c["i"]]]
+            if len(values) >= 3 and sum(parse_date(v) is not None for v in values) >= 0.8 * len(values):
+                kind = "date"
+        types[c["i"]] = kind
+    return types[c["i"]]
+
+
+def typed_columns(entry: dict) -> list[dict]:
+    return [{**c, "type": column_type(entry, c)} for c in entry["columns"]] if entry["sheet"] is not None else []
+
+
+def _numbers(entry: dict, c: dict) -> list:
+    nums = entry["nums"].get(c["i"])
+    if nums is None:
+        nums = entry["nums"][c["i"]] = [cm._number(_text(entry, x, c)) if _text(entry, x, c) else None
+                                        for x in range(len(entry["sheet"].rows))]
+    return nums
+
+
+def _dates(entry: dict, c: dict) -> list[list[date]]:
+    v = entry["virtual"].get(c["i"])
+    if v and "dates" in v:
+        return v["dates"]
+    cache = entry.setdefault("dates", {})
+    if c["i"] not in cache:
+        cache[c["i"]] = [[d] if (d := parse_date(_text(entry, x, c))) else [] for x in range(len(entry["sheet"].rows))]
+    return cache[c["i"]]
+
+
+def _cell_values(entry: dict, idx: int, c: dict) -> list[str]:
+    """The entries of the values list that this row counts under. An empty string stands for (Blanks)."""
+    v = entry["virtual"].get(c["i"])
+    if v and "sets" in v:
+        return [x for x in v["shown"][idx].split(", ") if x] or [""]
+    if v and "dates" in v:
+        return sorted({d.isoformat() for d in v["dates"][idx]}) or [""]
+    return [_text(entry, idx, c)]
+
+
+def _date_span(op: str, a: str, b: str):
+    """The first and last day a date condition allows (None = open)."""
+    t = today()
+    monday = t - timedelta(days=t.weekday())
+    month = t.replace(day=1)
+    one = timedelta(days=1)
+    first, second = parse_date(a), parse_date(b)
+    if op == "on":
+        return (first, first) if first else None
+    if op == "before":
+        return (None, first - one) if first else None
+    if op == "after":
+        return (first + one, None) if first else None
+    if op == "between":
+        return (first, second) if first or second else None
+    if op == "last_days":
+        n = cm._number(a)
+        return (t - timedelta(days=min(int(n), 36500) - 1), t) if n and n >= 1 else None
+    next_month = (month + timedelta(days=32)).replace(day=1)
+    return {"today": (t, t), "yesterday": (t - one, t - one),
+            "this_week": (monday, monday + 6 * one), "last_week": (monday - 7 * one, monday - one),
+            "this_month": (month, next_month - one), "last_month": ((month - one).replace(day=1), month - one),
+            "this_year": (date(t.year, 1, 1), date(t.year, 12, 31)),
+            "last_year": (date(t.year - 1, 1, 1), date(t.year - 1, 12, 31))}.get(op)
+
+
+def _condition(entry: dict, c: dict, cond: dict):
+    """One condition as a test on a row number, or None when it is not filled in yet."""
+    op, a, b = cond.get("op", ""), str(cond.get("a", "")).strip(), str(cond.get("b", "")).strip()
+    if op == "empty":
+        return lambda i: not _text(entry, i, c)
+    if op == "filled":
+        return lambda i: bool(_text(entry, i, c))
+    kind = column_type(entry, c)
+    if kind == "number":
+        nums = _numbers(entry, c)
+        x, y = cm._number(a) if a else None, cm._number(b) if b else None
+        known = [n for n in nums if n is not None]
+        if op in ("above_avg", "below_avg"):
+            if not known:
+                return lambda i: False
+            mean = sum(known) / len(known)
+            return lambda i: nums[i] is not None and (nums[i] > mean if op == "above_avg" else nums[i] < mean)
+        if op in ("top", "bottom"):
+            if x is None or x < 1:
+                return None
+            ordered = sorted(known, reverse=op == "top")[:int(x)]
+            if not ordered:
+                return lambda i: False
+            edge = ordered[-1]
+            return lambda i: nums[i] is not None and (nums[i] >= edge if op == "top" else nums[i] <= edge)
+        if op == "between":
+            if x is None and y is None:
+                return None
+            return lambda i: nums[i] is not None and (x is None or nums[i] >= x) and (y is None or nums[i] <= y)
+        test = {"eq": lambda n: n == x, "neq": lambda n: n != x, "gt": lambda n: n > x, "gte": lambda n: n >= x,
+                "lt": lambda n: n < x, "lte": lambda n: n <= x}.get(op)
+        if test is not None:
+            if x is None:
+                return None
+            return lambda i: (nums[i] is not None and test(nums[i])) or (op == "neq" and nums[i] is None)
+    if kind == "date":
+        span = _date_span(op, a, b)
+        if span is None:
+            return None
+        ds, (lo, hi) = _dates(entry, c), span
+        return lambda i: any((lo is None or d >= lo) and (hi is None or d <= hi) for d in ds[i])
+    t = norm(a)
+    test = {"contains": lambda s: t in s, "not_contains": lambda s: t not in s, "starts": lambda s: s.startswith(t),
+            "ends": lambda s: s.endswith(t), "eq": lambda s: s == t, "neq": lambda s: s != t}.get(op)
+    if test is None or not t:
+        return None
+    return lambda i: test(norm(_text(entry, i, c)))
+
+
+def _filter(entry: dict, c: dict, f: dict):
+    """One column's filter as a test on a row number (None = it lets everything through)."""
+    op = f.get("op")
+    if op in ("in", "not_in"):
+        chosen = {norm(x) for x in f.get("values", [])}
+        if not chosen:
+            return None
+        if op == "in":
+            return lambda i: any(norm(v) in chosen for v in _cell_values(entry, i, c))
+        return lambda i: any(norm(v) not in chosen for v in _cell_values(entry, i, c))
+    if op == "cond":
+        tests = [t for x in f.get("conds", []) if (t := _condition(entry, c, x)) is not None]
+        if not tests:
+            return None
+        combine = any if f.get("join") == "or" else all
+        return lambda i: combine(t(i) for t in tests)
+    return lambda i: _matches(entry, i, c, f)
+
+
 def _matches(entry: dict, idx: int, c: dict, f: dict) -> bool:
     op, cell = f.get("op"), _text(entry, idx, c)
     v = entry["virtual"].get(c["i"])
@@ -288,42 +436,86 @@ def _matches(entry: dict, idx: int, c: dict, f: dict) -> bool:
     return True
 
 
-def search(entry: dict, q: str, filters: list[dict], sort: dict | None, offset: int, limit: int, reveal: bool) -> dict:
+def _kept(entry: dict, q: str, filters: list[dict], usable: list[dict]) -> tuple[list[int], list[str]]:
+    own = [c for c in usable if not c.get("activity")]
+    words = [norm(w) for w in q.split() if w.strip()]
+    by_index = {c["i"]: c for c in usable}
+    tests = [t for f in filters if (c := by_index.get(f.get("col"))) is not None and (t := _filter(entry, c, f)) is not None]
+    keep = []
+    for idx, (_, cells) in enumerate(entry["sheet"].rows):
+        if words:
+            text = norm(" ".join(cells[c["i"]] for c in own))
+            if not all(w in text for w in words):
+                continue
+        if all(t(idx) for t in tests):
+            keep.append(idx)
+    return keep, words
+
+
+def _order(entry: dict, c: dict) -> list:
+    kind = column_type(entry, c)
+    if kind == "date":
+        return [max(d).toordinal() if d else None for d in _dates(entry, c)]
+    if kind == "number":
+        return _numbers(entry, c)
+    return [norm(_text(entry, x, c)) or None for x in range(len(entry["sheet"].rows))]
+
+
+def values(entry: dict, q: str, filters: list[dict], col: int, find: str, reveal: bool) -> dict:
+    """The values list of one column: every value with how many rows have it, after the search and the *other*
+    columns' filters (as a spreadsheet does it). `find` narrows the list."""
+    empty = {"values": [], "distinct": 0}
+    if entry["sheet"] is None:
+        return empty
+    usable = [c for c in entry["columns"] if reveal or not c["sensitive"]]
+    c = next((x for x in usable if x["i"] == col), None)
+    if c is None:
+        return empty
+    keep, _ = _kept(entry, q, [f for f in filters if f.get("col") != col], usable)
+    counts: dict[str, list] = {}
+    for idx in keep:
+        for key, v in {norm(v): v for v in _cell_values(entry, idx, c)}.items():
+            counts.setdefault(key, [v, 0])[1] += 1
+    t = norm(find.strip())
+    found = [(k, v, n) for k, (v, n) in counts.items() if not t or t in k]
+    kind = column_type(entry, c)
+
+    def order(item):
+        k, v, _ = item
+        if not v:
+            return (2, 0, "")
+        if kind == "number" and (num := cm._number(v)) is not None:
+            return (0, num, "")
+        if kind == "date" and (d := parse_date(v)):
+            return (0, d.toordinal(), "")
+        return (1, 0, k)
+
+    found.sort(key=order)
+    out = []
+    for _, v, n in found[:MAX_VALUES]:
+        d = parse_date(v) if kind == "date" else None
+        out.append({"v": v, "n": n, **({"d": d.isoformat()} if d else {})})
+    return {"values": out, "distinct": len(found)}
+
+
+def search(entry: dict, q: str, filters: list[dict], sort: dict | None, offset: int, limit: int, reveal: bool,
+           sorts: list[dict] | None = None) -> dict:
     sheet: Sheet = entry["sheet"]
     cols = entry["columns"]
     if sheet is None:
         return {"total": 0, "rows": []}
     usable = [c for c in cols if reveal or not c["sensitive"]]  # what cannot be shown cannot be searched either
     own = [c for c in usable if not c.get("activity")]
-    words = [norm(w) for w in q.split() if w.strip()]
-    keep = []
-    for idx, (_, cells) in enumerate(sheet.rows):
-        if words:
-            text = norm(" ".join(cells[c["i"]] for c in own))
-            if not all(w in text for w in words):
-                continue
-        ok = True
-        for f in filters:
-            c = next((x for x in usable if x["i"] == f.get("col")), None)
-            if c is not None and not _matches(entry, idx, c, f):
-                ok = False
-                break
-        if ok:
-            keep.append(idx)
-    c = next((x for x in usable if sort and x["i"] == sort.get("col")), None)
-    if c is not None:
-        desc = sort.get("dir") == "desc"
-        v = entry["virtual"].get(c["i"])
-        nums = entry["nums"].get(c["i"]) if c["kind"] == "number" else None
-        if c["kind"] == "date" and v:
-            order = [max(d).toordinal() if d else None for d in v["dates"]]
-        elif nums is not None:
-            order = nums
-        else:
-            order = [norm(_text(entry, x, c)) or None for x in range(len(sheet.rows))]
+    keep, words = _kept(entry, q, filters, usable)
+    by_index = {c["i"]: c for c in usable}
+    for s in reversed(sorts or ([sort] if sort else [])):  # stable sorts, the least important first
+        c = by_index.get(s.get("col"))
+        if c is None:
+            continue
+        order = _order(entry, c)
         blank = [x for x in keep if order[x] is None]
         rest = [x for x in keep if order[x] is not None]
-        rest.sort(key=lambda x: order[x], reverse=desc)
+        rest.sort(key=lambda x: order[x], reverse=s.get("dir") == "desc")
         keep = rest + blank  # empty cells last, whichever way it is sorted
     page = keep[offset:offset + limit]
     def hits(x: int) -> list[int]:  # the columns of this row where a searched word was found

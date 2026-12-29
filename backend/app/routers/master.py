@@ -14,7 +14,7 @@ from ..db import get_db
 from ..models import File, MasterOverride, MasterSheet, Project, User, now
 from ..rows import norm
 from ..security import current_user, require_admin
-from .records import SearchIn
+from .records import SearchIn, ValuesIn
 
 router = APIRouter(prefix="/api", tags=["master sheet"])
 
@@ -96,7 +96,7 @@ def describe(project_id: uuid.UUID, view: str = Query(default="people", max_leng
            "can_rebuild": perm.level(db, user, project) >= perm.PROJECT_MANAGER, "is_admin": user.system_role == "admin"}
     if m is not None:
         e = lib.entry(m, view)
-        out.update(file={"id": project.id, "name": f"Master sheet · {project.name}"}, columns=e["columns"],
+        out.update(file={"id": project.id, "name": f"Master sheet · {project.name}"}, columns=records.typed_columns(e),
                    total=len(e["sheet"].rows), view="companies" if e["tab"] == "Companies" else "people")
     return out
 
@@ -110,6 +110,17 @@ def search(project_id: uuid.UUID, body: SearchIn, view: str = Query(default="peo
         return {"total": 0, "rows": []}
     return records.search(lib.entry(m, view), body.q, [x.model_dump() for x in body.filters],
                           body.sort.model_dump() if body.sort else None, body.offset, body.limit,
+                          perm.can_upload(db, user, project), [x.model_dump() for x in body.sorts])
+
+
+@router.post("/projects/{project_id}/master/values")
+def column_values(project_id: uuid.UUID, body: ValuesIn, view: str = Query(default="people", max_length=12),
+                  user: User = Depends(current_user), db: Session = Depends(get_db)):
+    project = perm.get_project(db, user, project_id)
+    m = _light(db, project.id)
+    if m is None:
+        return {"values": [], "distinct": 0}
+    return records.values(lib.entry(m, view), body.q, [x.model_dump() for x in body.filters], body.col, body.find,
                           perm.can_upload(db, user, project))
 
 

@@ -1,7 +1,8 @@
 """Search a project's main list (the main tab of its spreadsheet): filters, sort and a record view."""
+import json
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -9,17 +10,25 @@ from sqlalchemy.orm import Session
 from .. import permissions as perm
 from .. import records as lib
 from ..db import get_db
-from ..models import File, SheetLink, User
+from ..models import File, SavedView, SheetLink, User
 from ..security import current_user
 from ..storage import get_storage
 
 router = APIRouter(prefix="/api", tags=["records"])
 
 
+class CondIn(BaseModel):
+    op: str = Field(max_length=20, pattern="^[a-z_]+$")
+    a: str = Field(default="", max_length=200)
+    b: str = Field(default="", max_length=200)
+
+
 class FilterIn(BaseModel):
     col: int
-    op: str = Field(pattern="^(in|range|dates|contains|empty|filled)$")
-    values: list[str] = Field(default_factory=list, max_length=60)
+    op: str = Field(pattern="^(in|not_in|cond|range|dates|contains|empty|filled)$")
+    values: list[str] = Field(default_factory=list, max_length=lib.MAX_VALUES)
+    conds: list[CondIn] = Field(default_factory=list, max_length=2)
+    join: str = Field(default="and", pattern="^(and|or)$")
     min: float | None = None
     max: float | None = None
     text: str = Field(default="", max_length=200)
@@ -35,10 +44,16 @@ class SortIn(BaseModel):
 class SearchIn(BaseModel):
     file_id: uuid.UUID | None = None
     q: str = Field(default="", max_length=200)
-    filters: list[FilterIn] = Field(default_factory=list, max_length=12)
+    filters: list[FilterIn] = Field(default_factory=list, max_length=40)
     sort: SortIn | None = None
+    sorts: list[SortIn] = Field(default_factory=list, max_length=5)
     offset: int = Field(default=0, ge=0)
     limit: int = Field(default=50, ge=1, le=100)
+
+
+class ValuesIn(SearchIn):
+    col: int
+    find: str = Field(default="", max_length=200)
 
 
 def _all_sheets(db: Session, project_id) -> list[dict]:
@@ -101,7 +116,7 @@ def describe(project_id: uuid.UUID, file_id: uuid.UUID | None = None, user: User
            "columns": [], "total": 0, "problems": problems}
     if f is not None and entry["sheet"] is not None:
         out.update(file={"id": f.id, "name": f.name}, tab=entry["tab"], others=entry["others"], activity=entry["activity"], total=len(entry["sheet"].rows),
-                   columns=entry["columns"])
+                   columns=lib.typed_columns(entry))
     return out
 
 
@@ -112,4 +127,68 @@ def run_search(project_id: uuid.UUID, body: SearchIn, user: User = Depends(curre
     if f is None or entry["sheet"] is None:
         return {"total": 0, "rows": []}
     return lib.search(entry, body.q, [x.model_dump() for x in body.filters], body.sort.model_dump() if body.sort else None,
-                      body.offset, body.limit, perm.can_upload(db, user, project))
+                      body.offset, body.limit, perm.can_upload(db, user, project), [x.model_dump() for x in body.sorts])
+
+
+@router.post("/projects/{project_id}/records/values")
+def column_values(project_id: uuid.UUID, body: ValuesIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    project = perm.get_project(db, user, project_id)
+    _, f, entry, _ = _entry(db, project.id, body.file_id)
+    if f is None:
+        return {"values": [], "distinct": 0}
+    return lib.values(entry, body.q, [x.model_dump() for x in body.filters], body.col, body.find,
+                      perm.can_upload(db, user, project))
+
+
+# ---------------- saved filter views (each person's own) ----------------
+
+SCOPE = "^(people|companies|records)$"
+MAX_VIEWS = 30
+
+
+class ViewIn(BaseModel):
+    scope: str = Field(pattern=SCOPE)
+    name: str = Field(min_length=1, max_length=60)
+    state: dict
+
+
+def _mine(db: Session, user: User, project_id, scope: str):
+    return db.scalars(select(SavedView).where(SavedView.user_id == user.id, SavedView.project_id == project_id,
+                                              SavedView.scope == scope).order_by(SavedView.name))
+
+
+@router.get("/projects/{project_id}/views")
+def list_views(project_id: uuid.UUID, scope: str = Query(pattern=SCOPE), user: User = Depends(current_user),
+               db: Session = Depends(get_db)):
+    project = perm.get_project(db, user, project_id)
+    return [{"name": v.name, "state": v.state} for v in _mine(db, user, project.id, scope)]
+
+
+@router.put("/projects/{project_id}/views")
+def save_view(project_id: uuid.UUID, body: ViewIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    project = perm.get_project(db, user, project_id)
+    name = body.name.strip()
+    if not name:
+        raise HTTPException(400, "Give the view a name")
+    if len(json.dumps(body.state)) > 200_000:
+        raise HTTPException(400, "This view has too many ticked values to save")
+    row = db.get(SavedView, (user.id, project.id, body.scope, name))
+    if row is None:
+        if len(list(_mine(db, user, project.id, body.scope))) >= MAX_VIEWS:
+            raise HTTPException(409, f"You can keep {MAX_VIEWS} views here. Delete one first.")
+        db.add(SavedView(user_id=user.id, project_id=project.id, scope=body.scope, name=name, state=body.state))
+    else:
+        row.state = body.state
+    db.commit()
+    return {"ok": True}
+
+
+@router.delete("/projects/{project_id}/views")
+def delete_view(project_id: uuid.UUID, scope: str = Query(pattern=SCOPE), name: str = Query(max_length=60),
+                user: User = Depends(current_user), db: Session = Depends(get_db)):
+    project = perm.get_project(db, user, project_id)
+    row = db.get(SavedView, (user.id, project.id, scope, name))
+    if row is not None:
+        db.delete(row)
+        db.commit()
+    return {"ok": True}
