@@ -1,5 +1,6 @@
 """Files: upload, list/search/filter/sort, detail, download, versions, trash."""
 import hashlib
+import io
 import os
 import tempfile
 import uuid
@@ -193,6 +194,48 @@ def upload_version(file_id: uuid.UUID, background: BackgroundTasks, file: Upload
     db.commit()
     background.add_task(process_file, f.id)
     return file_out(f, can_edit=True)
+
+
+def add_version(db: Session, f: File, data: bytes, user: User, action: str, detail: str) -> int:
+    """Makes `data` the current content of a file as a new version; earlier versions stay. The caller commits."""
+    checksum = hashlib.sha256(data).hexdigest()
+    same = db.scalar(select(File).where(File.project_id == f.project_id, File.checksum == checksum, File.id != f.id,
+                                        File.deleted_at.is_(None), File.status != "rejected"))
+    if same is not None:
+        raise HTTPException(409, f"The file would become identical to “{same.name}”. Move one of the two to the trash instead")
+    version_no = f.current_version + 1
+    key = f"projects/{f.project_id}/{f.id}/v{version_no}"
+    get_storage().put(key, io.BytesIO(data))
+    db.add(FileVersion(file_id=f.id, version_no=version_no, storage_key=key, size_bytes=len(data), checksum=checksum,
+                       uploaded_by=user.id))
+    f.current_version, f.storage_key, f.size_bytes, f.checksum = version_no, key, len(data), checksum
+    f.status, f.updated_at = "processing", now()
+    audit.log(db, user, action, project_id=f.project_id, file_id=f.id, detail=detail.replace("{v}", str(version_no)))
+    return version_no
+
+
+@router.post("/files/{file_id}/versions/{version_no}/restore")
+def restore_version(file_id: uuid.UUID, version_no: int, background: BackgroundTasks,
+                    user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """Brings an earlier version back, as a new version on top: nothing is overwritten."""
+    f = _get_file(db, user, file_id)
+    if not _can_edit(db, user, f):
+        raise perm.forbidden()
+    if f.link is not None:
+        raise HTTPException(409, "This is a linked Google Sheet: it is updated from Google")
+    old = next((v for v in f.versions if v.version_no == version_no), None)
+    if old is None or version_no == f.current_version:
+        raise perm.not_found()
+    db.refresh(f, with_for_update=True)
+    try:
+        with get_storage().open(old.storage_key) as src:
+            data = src.read()
+    except Exception:
+        raise HTTPException(410, "That version's file is no longer stored")
+    new = add_version(db, f, data, user, "Earlier version restored", f"{f.name} v{version_no} restored as v{{v}}")
+    db.commit()
+    background.add_task(process_file, f.id)
+    return {"ok": True, "version": new}
 
 
 @router.get("/files")

@@ -107,7 +107,8 @@ export default function FileDetail() {
                   <tr key={v.version_no}>
                     <th scope="row">v{v.version_no}{v.version_no === d.current_version && <> <span className="pill good">Current</span></>}</th>
                     <td>{v.uploader}</td><td className="num">{when(v.uploaded_at)}</td><td className="num">{size(v.size_bytes)}</td>
-                    <td>{!trashed && d.status === "ready" && (d.download === "free" || d.download === "granted") && <button className="btn sm" onClick={() => download(v.version_no)}>Download</button>}</td>
+                    <td>{!trashed && d.status === "ready" && (d.download === "free" || d.download === "granted") && <button className="btn sm" onClick={() => download(v.version_no)}>Download</button>}
+                      {!trashed && d.status === "ready" && d.can_edit && !d.linked && v.version_no !== d.current_version && <button className="btn sm" style={{ marginLeft: 6 }} onClick={async () => (await confirm("Its content becomes the current file, as a new version. Nothing is deleted.", { title: `Restore version ${v.version_no}?`, action: "Restore" })) && act(() => api(`/files/${d.id}/versions/${v.version_no}/restore`, { method: "POST" }), `Version ${v.version_no} restored`)}>Restore</button>}</td>
                   </tr>
                 ))}
               </tbody>

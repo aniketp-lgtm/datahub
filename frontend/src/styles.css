@@ -590,3 +590,19 @@ kbd{font:600 12px var(--mono,monospace);background:var(--surface-2);border:1px s
 .reg-tabs dt{font-weight:600}
 .reg-tabs dd{margin:0;color:var(--muted)}
 .reg-steps{margin:0;padding-left:20px;display:flex;flex-direction:column;gap:5px}
+
+/* Reviewing a possible duplicate: the sheets themselves, with matches marked */
+.dupsides{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,520px),1fr));gap:16px;align-items:start}
+.dupscroll{overflow:auto;max-height:65vh}
+table.dupsheet{width:100%;border-collapse:collapse;font-size:12.5px}
+table.dupsheet th,table.dupsheet td{border:1px solid var(--line);padding:5px 9px;text-align:left;white-space:nowrap;max-width:280px;overflow:hidden;text-overflow:ellipsis}
+table.dupsheet thead th{position:sticky;top:0;background:var(--surface-2);z-index:1}
+table.dupsheet tr.dup td,.legend .dup{background:var(--bad-soft)}
+table.dupsheet tr.keep td,.legend .keep{background:var(--good-soft)}
+table.dupsheet td.diff,.legend .diff{background:var(--warn-soft);font-weight:600}
+table.dupsheet tr.dup td.note{color:var(--bad);font-weight:600}
+table.dupsheet tr.keep td.note{color:var(--good);font-weight:600}
+table.dupsheet tr.gap td{color:var(--muted);text-align:center;background:var(--surface-2)}
+.legend span{display:inline-block;padding:3px 9px;border-radius:var(--r-sm);margin-right:8px;font-size:12.5px}
+.checkline{display:flex;align-items:center;gap:6px;font-size:13px;cursor:pointer}
+.checkline input,table.dupsheet input{width:auto;height:auto;min-height:0;margin:0}
