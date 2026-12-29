@@ -52,7 +52,7 @@ export default function FindingCard({ d, onDone, showProject }: { d: Finding; on
         <FileLine label={d.other ? "Newer file" : "File"} f={d.file} />
         {d.other && <FileLine label="Earlier file" f={d.other} />}
       </div>
-      {sheet && <DuplicateSheet findingId={d.id} onDone={onDone} keepButton={keepButton} fallback={trashButtons} />}
+      {sheet && <DuplicateSheet findingId={d.id} onDone={onDone} keepButton={keepButton} />}
       {!sheet && d.kind === "repeated_rows" && d.examples.length > 0 && (
         <div className="small">Examples: {d.examples.map((e, i) => <div key={i}>Row {e.row_this} repeats row {e.row_first}{e.sheet !== "Sheet" && ` (${e.sheet})`}: {e.values}</div>)}</div>
       )}

@@ -22,8 +22,7 @@ function inTurn<T>(fn: () => Promise<T>): Promise<T> {
 /** The sheets behind one possible duplicate, with what matches (or differs) highlighted and rows that can be removed.
     Loads once it is near the screen. */
 type Props = { findingId: string; onDone: () => void;
-  keepButton: ReactNode;   // "Keep …", shown in the same row as the remove buttons
-  fallback: ReactNode };   // other choices, offered only when rows cannot be removed here
+  keepButton: ReactNode };  // "Keep …", shown in the same row as the remove buttons
 export default function DuplicateSheet(props: Props) {
   const box = useRef<HTMLDivElement>(null);
   const [near, setNear] = useState(false);
@@ -35,7 +34,7 @@ export default function DuplicateSheet(props: Props) {
   return <div ref={box} className="stack" style={{ gap: 10, minHeight: 60 }}>{near ? <Sheets {...props} /> : <div className="row">{props.keepButton}</div>}</div>;
 }
 
-function Sheets({ findingId, onDone, keepButton, fallback }: Props) {
+function Sheets({ findingId, onDone, keepButton }: Props) {
   const { toast, confirm } = useApp();
   const [everything, setEverything] = useState(false);
   const [keep, setKeep] = useState<Record<string, Set<string>>>({ file: new Set(), other: new Set() }); // unticked rows
@@ -76,7 +75,6 @@ function Sheets({ findingId, onDone, keepButton, fallback }: Props) {
         return <button key={s.side} className="btn sm danger solid" disabled={busy || n <= 0} onClick={() => remove(s)}>Remove {n.toLocaleString()} {what}</button>;
       })}
       {keepButton}
-      {d!.sides.every((s) => s.why_not) && fallback}
     </div>
   );
   const noted = (t: Tab) => t.rows.some((r) => r.note);
@@ -106,7 +104,7 @@ function Sheets({ findingId, onDone, keepButton, fallback }: Props) {
     </table>
   );
 
-  if (r.error) return <><Status error={r.error} loading={false} /><div className="row">{keepButton}{fallback}</div></>;
+  if (r.error) return <><Status error={r.error} loading={false} /><div className="row">{keepButton}</div></>;
   if (!d) return <><div className="small" role="status">Loading the sheet…</div><div className="row">{keepButton}</div></>;
   return (
     <>
