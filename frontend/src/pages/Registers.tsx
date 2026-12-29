@@ -36,13 +36,33 @@ export default function Registers() {
     <>
       <div>
         <h1>Google Sheets registers</h1>
-        <div className="sub">DataHub writes a copy of its registers (projects, access, files and the audit log) into Google Sheets. The sheets are for reading: anything changed there is overwritten.</div>
+        <div className="sub">A live copy of DataHub’s records in Google Sheets, so someone can check who has access to what without signing in here. It is optional.</div>
+      </div>
+      <div className="card pad stack" style={{ gap: 12 }}>
+        <h2>What gets written</h2>
+        <div className="small">Each register sheet gets these tabs:</div>
+        <dl className="reg-tabs">
+          <dt>Projects</dt><dd>Group, status, managers, and how many people and files each project has.</dd>
+          <dt>Access</dt><dd>Who can get into each project, at what level, who gave it and when. Includes email addresses.</dd>
+          <dt>Files</dt><dd>Name, folder, type, size, version, who uploaded it, dates and tags.</dd>
+          <dt>Audit log</dt><dd>The latest 5,000 actions: who did what, and when.</dd>
+          <dt>About</dt><dd>When the sheet was last written.</dd>
+        </dl>
+        <div className="small">What is <strong>inside</strong> your files is never written, only their names and details.</div>
+        <h2>How it works</h2>
+        <ol className="reg-steps">
+          <li>Make an empty Google Sheet. Use a separate one for each register.</li>
+          <li>Share it with the DataHub address below, as an <strong>Editor</strong>.</li>
+          <li>Paste its link under “Company-wide register” or “Register for one project” and press <strong>Connect sheet</strong>.</li>
+          <li>DataHub keeps it up to date: changes every few minutes, and everything once a day.</li>
+        </ol>
+        <div className="banner">It only goes one way. Anything typed into the sheet is overwritten and changes nothing in DataHub. Anyone who can open the sheet can read all of it, whatever their access here, so share it with care.</div>
       </div>
       <Status error={d.error} loading={d.loading && !data} />
       {data && (
         <>
           {data.google_ready
-            ? <div className="card pad stack">{data.service_account_email && <ShareStep email={data.service_account_email} />}<div>Do this for each register sheet, then paste its link below.</div><div className="small">Registers with changes are written again every few minutes, and all of them once a day. File contents are never written, only names and details.</div></div>
+            ? <div className="card pad stack">{data.service_account_email && <ShareStep email={data.service_account_email} title="The DataHub address (for step 2)" />}<div className="small">Do this for each register sheet, then paste its link below.</div></div>
             : <div className="banner">Google Sheets is not connected on this site yet. Add the Google service account (GOOGLE_SERVICE_ACCOUNT_JSON) on the hosting service first. You can save sheet links now; writing starts once Google is connected.</div>}
           <div className="card pad stack">
             <h2>Company-wide register</h2>

@@ -70,7 +70,7 @@ export type DialogRequest =
   | { kind: "ask"; title: string; label: string; initial: string; action: string; share?: { email: string; role: string }; done: (value: string | null) => void };
 
 /** The address a Google Sheet must be shared with before DataHub can use it, with one click to copy it. */
-export function ShareStep({ email, role = "Editor", onDone }: { email: string; role?: string; onDone?: (done: boolean) => void }) {
+export function ShareStep({ email, role = "Editor", onDone, title }: { email: string; role?: string; onDone?: (done: boolean) => void; title?: string }) {
   const [copied, setCopied] = useState(false);
   const code = useRef<HTMLElement>(null);
   async function copy() {
@@ -84,7 +84,7 @@ export function ShareStep({ email, role = "Editor", onDone }: { email: string; r
   }
   return (
     <div className="share-step" role="group" aria-label="Share the sheet first">
-      <div className="share-head"><span className="share-n">1</span>Share your Google Sheet with this address first</div>
+      <div className="share-head">{!title && <span className="share-n">1</span>}{title ?? "Share your Google Sheet with this address first"}</div>
       <div className="share-row">
         <code ref={code} className="share-mail">{email}</code>
         <button type="button" className="btn pri sm" onClick={copy}>{copied ? "Copied ✓" : "Copy address"}</button>
