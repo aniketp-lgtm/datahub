@@ -55,3 +55,12 @@ def test_saved_charts(w, google):
     assert layout(w.admin, fid, "insert_cols", index=0).status_code == 200
     assert w.emp2.get(url).json()[0]["group"] == 4
     assert w.emp.delete(f"{url}/{view['id']}").status_code == 200
+
+
+def test_the_phone_editor_leaves_the_same_trail(w, google):
+    from tests.test_sheets import edit
+    fid = link(w).json()["id"]
+    assert edit(w.emp, fid, 1, 0, "Ada Lovelace", "Ada K").status_code == 200
+    url = f"/api/files/{fid}/sheet"
+    assert w.emp.get(f"{url}/history", params={"tab": "People", "row": 1, "col": 0}).json()[0]["new"] == "Ada K"
+    assert len(w.emp.get(f"{url}/versions").json()) == 1

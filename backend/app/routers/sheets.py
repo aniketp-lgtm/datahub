@@ -257,11 +257,13 @@ def edit_cell(file_id: uuid.UUID, body: CellIn, user: User = Depends(current_use
                                       "message": "Someone changed this cell while you were editing it."})
         if current == value:
             return {"rev": link.rev, "value": current}
+        sheettrack.snapshot(db, client, link, user, "before editing")
         client.set_cell(body.tab, body.row, body.col, value)
         shown, _ = client.cell(body.tab, body.row, body.col)   # as Google now shows it (e.g. 1000 -> 1,000)
     except (sheetlink.SheetError, RegisterError) as exc:
         raise HTTPException(502, str(exc))
     _put(link, f, body, shown)
+    sheettrack.changed(db, f.id, user, body.tab, [(body.row, body.col, current, value)])
     audit.log(db, user, "Sheet cell edited", project_id=f.project_id, file_id=f.id,
               detail=f"{f.name} · {body.tab}!{sheetlink.a1(body.row, body.col)}: “{_short(current)}” → “{_short(shown)}”")
     db.commit()
@@ -289,6 +291,7 @@ def add_row(file_id: uuid.UUID, body: RowIn, user: User = Depends(current_user),
         raise HTTPException(409, {"kind": "moved", "message": "That tab is no longer in the sheet. Refresh and try again."})
     try:
         client = sheetlink.make_client(link.sheet_id)
+        sheettrack.snapshot(db, client, link, user, "before editing")
         client.append(body.tab, values)
     except (sheetlink.SheetError, RegisterError) as exc:
         raise HTTPException(502, str(exc))
