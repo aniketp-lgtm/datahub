@@ -128,6 +128,31 @@ def mask_phone(phone: str) -> str:
     return "".join(out)
 
 
+_IN_TEXT_EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+# Left as they are: dates, and LinkedIn addresses (their ids are long numbers)
+_KEEP = re.compile(r"(\b\d{4}-\d{1,2}-\d{1,2}\b|\b\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}\b|\S*linkedin\.com/\S*)", re.I)
+_NUMBER = re.compile(r"(?<!\d)\+?\(?\d(?:[\d\s().-]*\d)?(?!\d)")
+
+
+def hide_contacts(text: str, digits: int = 10) -> str:
+    """Free text with any email address or phone number written in it partly hidden. A number counts as a phone
+    number from `digits` digits (8 when it starts with +)."""
+    if not text:
+        return text
+    if "@" in text:
+        text = _IN_TEXT_EMAIL.sub(lambda m: mask_email(m.group()), text)
+    if sum(c.isdigit() for c in text) < min(digits, 8):
+        return text
+
+    def number(m):
+        found = m.group()
+        n = sum(c.isdigit() for c in found)
+        return mask_phone(found) if n >= (min(digits, 8) if found.startswith("+") else digits) else found
+
+    parts = _KEEP.split(text)  # the kept parts are at the odd places
+    return "".join(p if i % 2 else _NUMBER.sub(number, p) for i, p in enumerate(parts))
+
+
 def suppressed_hashes(db: Session) -> set[str]:
     return set(db.scalars(select(ContactSuppression.hash)))
 

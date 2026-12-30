@@ -145,7 +145,7 @@ def describe(project_id: uuid.UUID, file_id: uuid.UUID | None = None, user: User
            "columns": [], "total": 0, "problems": problems}
     if f is not None and entry["sheet"] is not None:
         out.update(file={"id": f.id, "name": f.name}, tab=entry["tab"], others=entry["others"], activity=entry["activity"], total=len(entry["sheet"].rows),
-                   columns=lib.typed_columns(entry))
+                   columns=lib.typed_columns(lib.visible(entry, reveal)))
     return out
 
 

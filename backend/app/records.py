@@ -5,7 +5,7 @@ from collections import OrderedDict
 from datetime import date, datetime, timedelta, timezone
 
 from . import sheetutil as cm
-from .contacts import mask_email, mask_phone
+from .contacts import hide_contacts, mask_email, mask_phone
 from .rows import Sheet, norm, parse_sheets
 
 MAX_CHOICES = 25
@@ -255,7 +255,62 @@ def _show(col: dict, value: str, reveal: bool) -> str:
         return value
     if _EMAIL.match(value):
         return mask_email(value)
+    if "@" in value:  # several addresses, or an address and a number, in one cell
+        return hide_contacts(value, digits=7)
     return mask_phone(value) if re.search(r"\d", value) else value
+
+
+def visible(entry: dict, reveal: bool) -> dict:
+    """The table as this person may see it. For someone who may not see full contact details, addresses and numbers
+    written inside other text are hidden *before* anything searches, filters, sorts, counts or lists them."""
+    if reveal or entry["sheet"] is None:
+        return entry
+    if "masked" not in entry:
+        entry["masked"] = _masked(entry)
+    return entry["masked"]
+
+
+def _masked(entry: dict) -> dict:
+    sheet = entry["sheet"]
+    plain = [c["i"] for c in entry["columns"] if not c["sensitive"] and c["i"] not in entry["virtual"]]
+    changed: set[int] = set()
+    rows = []
+    for number, cells in sheet.rows:
+        new = None
+        for i in plain:
+            hidden = hide_contacts(cells[i])
+            if hidden != cells[i]:
+                new = new or list(cells)
+                new[i] = hidden
+                changed.add(i)
+        rows.append((number, new or cells))  # only rows with something to hide are copied
+    virtual = {}
+    for i, v in entry["virtual"].items():
+        w = dict(v)
+        if "shown" in w:
+            w["shown"] = [hide_contacts(x) for x in w["shown"]]
+        if "parts" in w:
+            w["parts"] = [[hide_contacts(x) for x in p] for p in w["parts"]]
+        if "sets" in w:
+            w["sets"] = [{norm(hide_contacts(x)) for x in s} for s in w["sets"]]
+        if w != v:
+            changed.add(i)
+        virtual[i] = w
+    columns = []
+    for c in entry["columns"]:
+        col = dict(c)
+        i = col["i"]
+        if i in changed:
+            col.pop("min", None)
+            col.pop("max", None)
+            if col["kind"] == "number":
+                col["kind"] = "text"
+        if "values" in col and not col["sensitive"]:
+            col["values"] = sorted({hide_contacts(x) for x in col["values"]}, key=str.casefold)
+        columns.append(col)
+    return {**{k: v for k, v in entry.items() if k not in ("types", "dates", "masked")},
+            "sheet": Sheet(sheet.name, sheet.headers, rows, sheet.groups), "columns": columns, "virtual": virtual,
+            "nums": {i: n for i, n in entry["nums"].items() if i not in changed}}
 
 
 def _text(entry: dict, idx: int, c: dict) -> str:
@@ -497,6 +552,7 @@ def selection(entry: dict, q: str, filters: list[dict], sorts: list[dict], cols:
     out = {"cells": 0, "rows": 0, "columns": 0, "records": 0, "filled": 0, "blank": 0, "unique": 0}
     if entry["sheet"] is None:
         return out
+    entry = visible(entry, reveal)
     by_index = {c["i"]: c for c in entry["columns"]}
     usable = [c for c in entry["columns"] if reveal or not c["sensitive"]]
     keep, _ = _kept(entry, q, filters, usable)
@@ -548,6 +604,7 @@ def values(entry: dict, q: str, filters: list[dict], col: int, find: str, reveal
     empty = {"values": [], "distinct": 0}
     if entry["sheet"] is None:
         return empty
+    entry = visible(entry, reveal)
     usable = [c for c in entry["columns"] if reveal or not c["sensitive"]]
     c = next((x for x in usable if x["i"] == col), None)
     if c is None:
@@ -581,6 +638,7 @@ def values(entry: dict, q: str, filters: list[dict], col: int, find: str, reveal
 
 def search(entry: dict, q: str, filters: list[dict], sort: dict | None, offset: int, limit: int, reveal: bool,
            sorts: list[dict] | None = None) -> dict:
+    entry = visible(entry, reveal)
     sheet: Sheet = entry["sheet"]
     cols = entry["columns"]
     if sheet is None:

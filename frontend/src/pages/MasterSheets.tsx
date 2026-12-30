@@ -104,7 +104,7 @@ export default function MasterSheets() {
                   <div key={r.key} className="row between" style={{ flexWrap: "wrap", gap: 8 }}>
                     <div>
                       <strong>{r.column}</strong> <span className="small">in {r.file} › {r.tab} · {r.field ? `read as ${r.field}` : "kept under its own name"} — {r.why}</span>
-                      <div className="small">For example: {r.samples.join(" · ") || "(empty)"}</div>
+                      {r.samples.length > 0 && <div className="small">For example: {r.samples.join(" · ")}</div>}
                     </div>
                     {cur?.can_rebuild ? <Picker value="" fields={m.fields} disabled={busy} onPick={(v) => v && choose(r.column, v)} /> : <span className="small">{many ? "Change this in that project’s own master sheet" : "A project manager can fix this"}</span>}
                   </div>

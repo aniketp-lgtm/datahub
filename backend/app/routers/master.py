@@ -10,6 +10,7 @@ from .. import audit
 from .. import master as lib
 from .. import permissions as perm
 from .. import records
+from ..contacts import hide_contacts
 from ..db import get_db
 from ..models import AuditLog, File, MasterOverride, MasterSheet, Project, User, now
 from ..rows import norm
@@ -33,6 +34,27 @@ def _review(mapping: list[dict]) -> list[dict]:
             seen[x["key"]] = {"column": x["column"], "key": x["key"], "file": x["file"], "tab": x["tab"], "field": x["field"],
                               "why": x["doubt"], "samples": x.get("samples", [])}
     return list(seen.values())
+
+
+def _discreet(meta: dict) -> dict:
+    """The summary for someone who may not see full contact details: no example values or left-out cells (they are
+    copied straight from the spreadsheets), and any address or number in the remaining text hidden."""
+    if not meta.get("built"):
+        return meta
+
+    def clean(x: dict, drop: str) -> dict:
+        return {**{k: hide_contacts(v) if isinstance(v, str) else v for k, v in x.items()}, drop: []}
+
+    return {**meta, "note": hide_contacts(meta["note"]), "notes": [hide_contacts(n) for n in meta["notes"]],
+            "mapping": [clean(x, "samples") for x in meta["mapping"]], "review": [clean(x, "samples") for x in meta["review"]],
+            "left_out": [clean(x, "seen") for x in meta["left_out"]]}
+
+
+def _thread(m: MasterSheet, prospect: str, reveal: bool) -> dict:
+    messages = m.messages.get(prospect, [])
+    if not reveal:
+        messages = [{k: hide_contacts(v) if isinstance(v, str) else v for k, v in x.items()} for x in messages]
+    return {"messages": messages, "sources": m.trace[prospect]}
 
 
 # The big parts of a master are read only when needed: most requests (the project list, the first look, every search
@@ -91,12 +113,14 @@ def describe(project_id: uuid.UUID, view: str = Query(default="people", max_leng
     m = _light(db, project.id)
     reveal = perm.can_upload(db, user, project)
     meta = _meta(db, m, project)
+    if not reveal:
+        meta = _discreet(meta)
     out = {"project": {"id": project.id, "name": project.name}, "can_reveal": reveal, "sources": [], "file": None, "tab": "Master",
            "others": [], "activity": [], "columns": [], "total": 0, "problems": [], "master": meta,
            "can_rebuild": perm.level(db, user, project) >= perm.PROJECT_MANAGER, "is_admin": user.system_role == "admin"}
     if m is not None:
         e = lib.entry(m, view)
-        out.update(file={"id": project.id, "name": f"Master sheet · {project.name}"}, columns=records.typed_columns(e),
+        out.update(file={"id": project.id, "name": f"Master sheet · {project.name}"}, columns=records.typed_columns(records.visible(e, reveal)),
                    total=len(e["sheet"].rows), view=e["tab"].lower() if e["tab"] in lib.VIEWS.values() else "people")
     return out
 
@@ -143,7 +167,7 @@ def messages(project_id: uuid.UUID, prospect: str = Query(max_length=20), user: 
     m = db.get(MasterSheet, project.id)
     if m is None or prospect not in m.trace:
         raise HTTPException(404, "Not found")
-    return {"messages": m.messages.get(prospect, []), "sources": m.trace[prospect]}
+    return _thread(m, prospect, perm.can_upload(db, user, project))
 
 
 @router.get("/projects/{project_id}/master/people")
@@ -154,10 +178,10 @@ def people(project_id: uuid.UUID, company: str = Query(max_length=20), user: Use
     m = db.get(MasterSheet, project.id)
     if m is None or company not in m.company_members:
         raise HTTPException(404, "Not found")
-    return {"people": _people(m, company)}
+    return {"people": _people(m, company, perm.can_upload(db, user, project))}
 
 
-def _people(m: MasterSheet, company: str) -> list[dict]:
+def _people(m: MasterSheet, company: str, reveal: bool) -> list[dict]:
     ix = {c["name"]: i for i, c in enumerate(m.columns)}
     by_id = {r[0]: r for r in m.rows}
     out = []
@@ -168,6 +192,8 @@ def _people(m: MasterSheet, company: str) -> list[dict]:
         get = lambda n: r[ix[n]] if n in ix else ""
         out.append({"id": pid, "name": get("Name"), "title": get("Job title"), "messages": get("Messages"),
                     "replies": get("Replies"), "status": get("Latest status")})
+    if not reveal:
+        out = [{k: hide_contacts(v) if isinstance(v, str) else v for k, v in x.items()} for x in out]
     return out
 
 
@@ -262,12 +288,14 @@ def describe_combined(projects: str = Query(max_length=8000), view: str = Query(
                 "review": _review(m.report.get("mapping", []))}
     if failed:
         meta["note"] = "The combined master sheet could not be built. Try fewer projects."
+    if not reveal:
+        meta = _discreet(meta)
     out = {"project": {"id": "", "name": name}, "can_reveal": reveal, "sources": [], "file": None, "tab": "Master", "others": [],
            "activity": [], "columns": [], "total": 0, "problems": [], "master": meta, "can_rebuild": False,
            "is_admin": user.system_role == "admin"}
     if m is not None:
         e = lib.entry(m, view)
-        out.update(file={"id": m.project_id, "name": f"Master sheet · {name}"}, columns=records.typed_columns(e),
+        out.update(file={"id": m.project_id, "name": f"Master sheet · {name}"}, columns=records.typed_columns(records.visible(e, reveal)),
                    total=len(e["sheet"].rows), view=e["tab"].lower() if e["tab"] in lib.VIEWS.values() else "people")
         seen = db.scalar(select(func.count()).select_from(AuditLog).where(
             AuditLog.user_id == user.id, AuditLog.action == "Combined master sheet opened",
@@ -314,19 +342,19 @@ def select_combined(body: SelectIn, projects: str = Query(max_length=8000), view
 @router.get("/master/combined/messages")
 def messages_combined(projects: str = Query(max_length=8000), prospect: str = Query(max_length=20),
                       user: User = Depends(current_user), db: Session = Depends(get_db)):
-    m = _combined(db, user, projects)[1]
+    _, m, _, _, reveal = _combined(db, user, projects)
     if m is None or prospect not in m.trace:
         raise HTTPException(404, "Not found")
-    return {"messages": m.messages.get(prospect, []), "sources": m.trace[prospect]}
+    return _thread(m, prospect, reveal)
 
 
 @router.get("/master/combined/people")
 def people_combined(projects: str = Query(max_length=8000), company: str = Query(max_length=20),
                     user: User = Depends(current_user), db: Session = Depends(get_db)):
-    m = _combined(db, user, projects)[1]
+    _, m, _, _, reveal = _combined(db, user, projects)
     if m is None or company not in m.company_members:
         raise HTTPException(404, "Not found")
-    return {"people": _people(m, company)}
+    return {"people": _people(m, company, reveal)}
 
 
 @router.get("/master/combined/download")

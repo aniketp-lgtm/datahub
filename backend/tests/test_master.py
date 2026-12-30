@@ -438,3 +438,47 @@ def test_firmographics_and_messages_views(w):
     assert len(w.pm.get(f"{base}/messages?prospect={pid}").json()["messages"]) == 3
     assert "Company" in [c["name"] for c in w.pm.get(f"{base}?view=firmographics").json()["columns"]]
     assert w.pm.put(f"/api/projects/{w.p1}/views", json={"scope": "firmographics", "name": "x", "state": {}}).status_code == 200
+
+
+def test_contact_details_written_inside_other_text_stay_hidden(w):
+    """View-only people must not get a full address or number out of a message, note, sample or filter."""
+    rows = [["Name", "Company Name", "Message", "Sent on", "Status", "Notes"],
+            ["Asha Rao", "Asha Foods Pvt Ltd", "Write to secret.person@hidden.example or call +91 98765 43210 about growth.",
+             "2026-01-05", "sent", "other mail asha.home@private.example, mob 9123456780"]]
+    w.upload(w.pm, name="list_a.xlsx", content=_workbook(sheet_a()))
+    w.upload(w.pm, name="outreach.xlsx", content=_workbook([("Outreach", rows)]))
+    build(w)
+    secrets = ["secret.person@", "asha.home@", "98765 43210", "9123456780", "asha@ashafoods.com", "vikram@shahmetals.com"]
+    base = f"/api/projects/{w.p1}/master"
+    d, cols = describe(w, w.emp2)
+    found = view(w, w.emp2, q="asha")
+    person = found["rows"][0]["cells"][0]
+    seen = [d, found, w.emp2.get(f"{base}/messages", params={"prospect": person}).json()]
+    for name in ("companies", "messages"):
+        seen.append(w.emp2.get(base, params={"view": name}).json())
+        seen.append(w.emp2.post(f"{base}/search", params={"view": name}, json={}).json())
+    for c in cols.values():
+        seen.append(w.emp2.post(f"{base}/values", json={"col": c["i"]}).json())
+    seen.append(w.emp2.post(f"{base}/select", json={"cols": [c["i"] for c in cols.values()], "copy_text": True}).json())
+    text = str(seen)
+    assert not [s for s in secrets if s in text]
+    assert "s•••@hidden.example" in text and "2026-01-05" in text and "linkedin.com/in/asha-rao" in text
+    for q in ("secret.person@hidden.example", "asha.home@private.example", "9123456780"):
+        assert view(w, w.emp2, q=q)["total"] == 0
+        assert view(w, q=q)["total"] == 1                  # someone who may see details still finds them
+    full = str(w.pm.get(f"{base}/messages", params={"prospect": person}).json())
+    assert "secret.person@hidden.example" in full and "98765 43210" in full
+    records = f"/api/projects/{w.p1}/records"               # the project search page shares the code
+    f = w.emp2.get(records).json()
+    page = w.emp2.post(f"{records}/search", json={"file_id": f["file"]["id"]}).json()
+    assert not [s for s in secrets if s in str([f, page])]
+
+
+def test_hiding_contacts_leaves_other_numbers_alone():
+    from app.contacts import hide_contacts
+    for kept in ("2026-01-05 to 2026-01-12", "05/01/2026", "Revenue 45,00,000", "P00001", "since 2019",
+                 "https://www.linkedin.com/in/asha-9876543210"):
+        assert hide_contacts(kept) == kept
+    for hidden in ("9876543210", "+91-98765-43210", "(080) 2345 6789", "9876543210 9123456780", "https://wa.me/919876543210",
+                   "Mob9876543210", "a.b@c.example"):
+        assert hide_contacts(hidden) != hidden and "•" in hide_contacts(hidden)
