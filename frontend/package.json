@@ -12,6 +12,8 @@
     "@fontsource/archivo": "^5.3.1",
     "@fontsource/ibm-plex-sans": "^5.3.1",
     "@univerjs/preset-sheets-core": "^1.7.0",
+    "@univerjs/preset-sheets-data-validation": "^1.7.0",
+    "@univerjs/preset-sheets-filter": "^1.7.0",
     "@univerjs/preset-sheets-find-replace": "^1.7.0",
     "@univerjs/presets": "^1.7.0",
     "react": "^18.3.1",

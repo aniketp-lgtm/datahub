@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from .. import audit, sheetlink
 from .. import formulas
+from .. import sheetlook
 from .. import permissions as perm
 from ..sheetutil import service_account_email, sheet_id_from
 from ..db import get_db
@@ -61,7 +62,7 @@ class EditIn(BaseModel):
 
 class LayoutIn(BaseModel):
     op: str = Field(pattern="^(insert_rows|delete_rows|move_rows|insert_cols|delete_cols|move_cols|"
-                            "add_tab|delete_tab|rename_tab|copy_tab|move_tab|color_tab)$")
+                            "add_tab|delete_tab|rename_tab|copy_tab|move_tab|color_tab|" + "|".join(sheetlook.OPS) + ")$")
     rev: int                                  # the copy the person was looking at
     tab: str = ""
     index: int = Field(default=0, ge=0, lt=sheetlink.MAX_ROWS + 1)   # first row or column; a tab's new place
@@ -69,6 +70,22 @@ class LayoutIn(BaseModel):
     to: int = Field(default=0, ge=0, lt=sheetlink.MAX_ROWS + 1)      # moving: put before this one
     name: str = Field(default="", max_length=100)
     color: str = Field(default="", pattern="^(#[0-9a-fA-F]{6})?$")
+    # a block of cells (from row `index`, `count` rows), for formatting and tidying
+    col: int = Field(default=0, ge=0, lt=sheetlink.MAX_COLS)
+    width: int = Field(default=1, ge=1, le=sheetlink.MAX_COLS)
+    by: int = Field(default=0, ge=0, lt=sheetlink.MAX_COLS)       # sorting: the column, counted across the sheet
+    bold: bool | None = None
+    italic: bool | None = None
+    underline: bool | None = None
+    strikethrough: bool | None = None
+    wrap: bool | None = None
+    size: int = Field(default=0, ge=0, le=72)
+    font: str = Field(default="", max_length=40)
+    background: str = Field(default="", pattern="^(#[0-9a-fA-F]{6})?$")
+    align: str = Field(default="", pattern="^(LEFT|CENTER|RIGHT)?$")
+    valign: str = Field(default="", pattern="^(TOP|MIDDLE|BOTTOM)?$")
+    number: str = Field(default="", pattern="^(plain|number|percent|currency|date|text)?$")
+    values: list[str] = Field(default_factory=list, max_length=200)
 
 
 def _layout_request(body: LayoutIn, ids: dict[str, int], tabs: list[dict]) -> tuple[dict, str]:
@@ -84,6 +101,8 @@ def _layout_request(body: LayoutIn, ids: dict[str, int], tabs: list[dict]) -> tu
     if body.tab not in ids:
         raise HTTPException(409, "That tab is no longer in the sheet.")
     sid = ids[body.tab]
+    if body.op in sheetlook.OPS:
+        return sheetlook.request(body.op, sid, body, next(t for t in tabs if t["title"] == body.tab))
     if body.op == "delete_tab":
         if len(tabs) < 2:
             raise HTTPException(400, "A sheet needs at least one tab")
@@ -164,7 +183,10 @@ def link_sheet(project_id: uuid.UUID, body: LinkIn, background: BackgroundTasks,
         raise HTTPException(409, {"kind": "identical", "existing_file_id": str(there.id),
                                   "message": f"This sheet is already linked in the project as “{there.name}”."})
     try:
-        title, tabs = sheetlink.make_client(sheet_id).read()
+        client = sheetlink.make_client(sheet_id)
+        title, tabs = client.read()
+        if sum(len(t["rows"]) * len(t["rows"][0]) for t in sheetlink._tidy(tabs) if t["rows"]) <= sheetlook.LOOK_CELLS:
+            title, tabs = client.read(looks=True)         # small enough to show with its formatting
         tabs = sheetlink._tidy(tabs)
     except (sheetlink.SheetError, RegisterError) as exc:
         raise HTTPException(400, str(exc))
@@ -378,7 +400,7 @@ def change_layout(file_id: uuid.UUID, body: LayoutIn, user: User = Depends(curre
             db.commit()                        # keep the newer copy, so the person can look and try again
             raise HTTPException(409, "The sheet changed while you were looking at it. Nothing was done: check and try again.")
         request, words = _layout_request(body, client.tabs(), link.data["tabs"])
-        client.change_layout(request)
+        client.change_layout(*(request if isinstance(request, list) else [request]))
     except (sheetlink.SheetError, RegisterError) as exc:
         raise HTTPException(502, str(exc))
     sheetlink.refresh(db, link, client)

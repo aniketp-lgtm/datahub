@@ -11,12 +11,23 @@ import "@univerjs/preset-sheets-core/lib/index.css";
 import "@univerjs/preset-sheets-find-replace/lib/index.css";
 import { api, when } from "./api";
 import { useApp } from "./ctx";
+import { UniverSheetsFilterPreset } from "@univerjs/preset-sheets-filter";
+import filterEn from "@univerjs/preset-sheets-filter/locales/en-US";
+import { UniverSheetsDataValidationPreset } from "@univerjs/preset-sheets-data-validation";
+import listEn from "@univerjs/preset-sheets-data-validation/locales/en-US";
+import "@univerjs/preset-sheets-filter/lib/index.css";
+import "@univerjs/preset-sheets-data-validation/lib/index.css";
+import SheetTools from "./SheetTools";
 import { copyInside, heldText, MARK } from "./guard";
 import { shiftFormula } from "./formulaRefs";
 
-type Tab = { title: string; rows: string[][]; formulas: [number, number, string?][]; errors?: [number, number, string][]; color?: string };
+type Tab = { title: string; rows: string[][]; formulas: [number, number, string?][]; errors?: [number, number, string][]; color?: string; look?: Look };
+type Style = { b?: number; i?: number; u?: number; s?: number; font?: string; size?: number; color?: string; bg?: string; h?: string; v?: string; wrap?: number; edges?: string };
+type Look = { styles?: Style[]; cells?: [number, number, number][]; lists?: [number, number, string[] | null][]; widths?: Record<string, number>; heights?: Record<string, number>; merges?: [number, number, number, number][]; frozen?: [number, number]; highlights?: number };
 type Sheet = { title: string; url: string; rev: number; synced_at: string | null; error: string; tabs: Tab[]; can_edit: boolean; can_restructure: boolean };
+type View = { tab: string; at: [number, number, number, number] | null; filters: Record<string, { rows: number; cols: number; criteria: object[] }> };
 type Change = { row: number; col: number; expected: string; value: string };
+export type Block = { tab: string; row: number; col: number; height: number; width: number; rows: number; used: number; look?: Look; style?: Style };
 
 const REFRESH_MS = 10000;
 const COPY_ROWS = 1000;
@@ -28,11 +39,35 @@ const HIDDEN = ["sheet.menu.copy-special", "sheet.menu.paste-special", "sheet.me
   "sheet.command.hide-row-confirm", "sheet.command.hide-col-confirm", "sheet.command.hide-sheet", "sheet.command.set-worksheet-show"];
 // Rows, columns and tabs: hidden from people who may not change them.
 const LAYOUT_MENUS = ["insert-multi-rows-above", "insert-multi-rows-after", "insert-multi-cols-before", "insert-multi-cols-right", "remove-row-confirm", "remove-col-confirm", "remove-sheet-confirm", "copy-sheet", "set-tab-color"].map((c) => `sheet.command.${c}`).concat("sheet.operation.rename-sheet");
-const STYLES = { t: { n: { pattern: "@@@" } }, n: { n: { pattern: "@@@" }, ht: 3 } };   // text, and text that reads as a number
 const isNumber = (v: string) => /^[-+(]?[$€£₹]?\d[\d,]*(\.\d+)?%?\)?$/.test(v.trim());
 // Every cell is text, so what is typed is kept exactly ("0098" stays "0098", "13/02" never becomes a date).
 // `v` is what the cell shows (for a formula, Google's result) and `f` its formula. The grid never calculates.
-const cell = (v: string, f: string | null = null) => ({ v, t: 1, s: isNumber(v) ? "n" : "t", p: null, f, si: null });
+// Every cell is text underneath, so what is typed is kept exactly; `look` is how Google shows it.
+const EDGE: Record<string, string> = { t: "t", r: "r", b: "b", l: "l" };
+const ALIGN: Record<string, number> = { L: 1, C: 2, R: 3, T: 1, M: 2, B: 3 };
+function styleOf(v: string, look?: Style) {
+  const s: Record<string, unknown> = { n: { pattern: "@@@" } };
+  if (isNumber(v)) s.ht = 3;
+  if (!look) return s;
+  if (look.b) s.bl = 1;
+  if (look.i) s.it = 1;
+  if (look.u) s.ul = { s: 1 };
+  if (look.s) s.st = { s: 1 };
+  if (look.font) s.ff = look.font;
+  if (look.size) s.fs = look.size;
+  if (look.color) s.cl = { rgb: look.color };
+  if (look.bg) s.bg = { rgb: look.bg };
+  if (look.h) s.ht = ALIGN[look.h];
+  if (look.v) s.vt = ALIGN[look.v];
+  if (look.wrap) s.tb = 3;
+  if (look.edges) s.bd = Object.fromEntries([...look.edges].map((e) => [EDGE[e], { s: 1, cl: { rgb: "#000000" } }]));
+  return s;
+}
+const cell = (v: string, f: string | null = null, look?: Style, box?: boolean) => ({ v, t: 1, s: box ? { ...styleOf(v, look), ht: 2 } : styleOf(v, look), p: null, f, si: null });
+// Checkboxes hold TRUE or FALSE in Google; the grid's checkbox wants 1 or 0.
+const ticksOf = (tab: Tab) => new Set((tab.look?.lists ?? []).filter(([, , choices]) => !choices).map(([r, c]) => `${r}:${c}`));
+const tick = (v: string) => (/^true$/i.test(v) ? "1" : /^false$/i.test(v) ? "0" : v);
+const looksOf = (tab: Tab) => new Map((tab.look?.cells ?? []).map(([r, c, n]) => [`${r}:${c}`, tab.look!.styles![n]]));
 const shownAt = (tab: Tab, r: number, c: number) => tab.rows[r]?.[c] ?? "";
 const formulasOf = (tab: Tab) => new Map(tab.formulas.map(([r, c, f]) => [`${r}:${c}`, f ?? ""]));
 
@@ -42,21 +77,28 @@ function workbookOf(id: string, sheet: Sheet) {
     const width = Math.max(0, ...tab.rows.map((r) => r.length));
     const rowCount = Math.max(tab.rows.length + 100, 200), columnCount = Math.max(width + 5, 26);
     const cellData: Record<number, Record<number, object>> = {};
-    const formulas = formulasOf(tab);
+    const formulas = formulasOf(tab), looks = looksOf(tab), ticks = ticksOf(tab), look = tab.look ?? {};
     for (let r = 0; r < rowCount; r++) {
       cellData[r] = {};
-      for (let c = 0; c < columnCount; c++) cellData[r][c] = cell(shownAt(tab, r, c), formulas.get(`${r}:${c}`) || null);
+      for (let c = 0; c < columnCount; c++) cellData[r][c] = cell(ticks.has(`${r}:${c}`) ? tick(shownAt(tab, r, c)) : shownAt(tab, r, c), formulas.get(`${r}:${c}`) || null, looks.get(`${r}:${c}`), ticks.has(`${r}:${c}`));
     }
     const columnData = Object.fromEntries(Array.from({ length: width }, (_, c) => {
+      if (look.widths?.[c]) return [c, { w: look.widths[c] }];
       const longest = Math.max(0, ...tab.rows.slice(0, 200).map((r) => (r[c] ?? "").length));
       return [c, { w: Math.round(Math.max(90, Math.min(280, longest * 7.4 + 26))) }];
     }));
-    sheets[`s${i}`] = { id: `s${i}`, name: tab.title, tabColor: tab.color ?? "", rowCount, columnCount, cellData, columnData };
+    const rowData = Object.fromEntries(Object.entries(look.heights ?? {}).map(([r, h]) => [r, { h }]));
+    const mergeData = (look.merges ?? []).map(([startRow, startColumn, endRow, endColumn]) => ({ startRow, startColumn, endRow, endColumn }));
+    const [rows, cols] = look.frozen ?? [0, 0];
+    const freeze = { xSplit: cols, ySplit: rows, startRow: rows || -1, startColumn: cols || -1 };
+    sheets[`s${i}`] = { id: `s${i}`, name: tab.title, tabColor: tab.color ?? "", rowCount, columnCount, cellData, columnData, rowData, mergeData, freeze };
   });
-  return { id, sheetOrder: sheet.tabs.map((_, i) => `s${i}`), styles: STYLES, sheets };
+  return { id, sheetOrder: sheet.tabs.map((_, i) => `s${i}`), sheets };
 }
 const columnName = (col: number) => { let s = "", n = col + 1; while (n) { s = String.fromCharCode(65 + ((n - 1) % 26)) + s; n = Math.floor((n - 1) / 26); } return s; };
-const shape = (s: Sheet) => s.tabs.map((t) => `${t.title}\u0001${t.color ?? ""}`).join("\u0000");
+// the database hands back object keys in its own order: that is not a change
+const stable = (value: unknown) => JSON.stringify(value, (_, v) => (v && typeof v === "object" && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => a.localeCompare(b))) : v));
+const shape = (s: Sheet) => s.tabs.map((t) => `${t.title}\u0001${t.color ?? ""}\u0001${stable(t.look ?? {})}`).join("\u0000");
 
 export default function SheetGrid({ fileId }: { fileId: string }) {
   const { toast, confirm } = useApp();
@@ -71,7 +113,9 @@ export default function SheetGrid({ fileId }: { fileId: string }) {
   const applying = useRef(false);               // the change under way is ours, not the person's
   const editing = useRef(false);
   const reshaping = useRef(false);             // a change to rows, columns or tabs is on its way
+  const tools = useRef<{ block: () => Block | null; filter: () => void } | null>(null);
   const showTab = useRef("");                  // the tab to be on once the grid is made again
+  const view = useRef<View | null>(null);      // where the person was, and their filters
   const pending = useRef(0);                    // cells not saved yet
   const unsent = useRef(new Map<string, Map<string, Change>>());   // tab title -> cell -> change
   const sending = useRef(false);
@@ -83,8 +127,8 @@ export default function SheetGrid({ fileId }: { fileId: string }) {
     const g = grid.current;
     if (!g || !cells.length) return;
     const cellValue: Record<number, Record<number, object>> = {};
-    const now = latest.current!.tabs[tab], formulas = formulasOf(now);
-    for (const c of cells) (cellValue[c.row] ??= {})[c.col] = cell(shownAt(now, c.row, c.col), formulas.get(`${c.row}:${c.col}`) || null);
+    const now = latest.current!.tabs[tab], formulas = formulasOf(now), looks = looksOf(now), ticks = ticksOf(now);
+    for (const c of cells) (cellValue[c.row] ??= {})[c.col] = cell(ticks.has(`${c.row}:${c.col}`) ? tick(shownAt(now, c.row, c.col)) : shownAt(now, c.row, c.col), formulas.get(`${c.row}:${c.col}`) || null, looks.get(`${c.row}:${c.col}`), ticks.has(`${c.row}:${c.col}`));
     applying.current = true;
     try { g.api.syncExecuteCommand("sheet.mutation.set-range-values", { unitId: g.unit, subUnitId: `s${tab}`, cellValue }); }
     finally { applying.current = false; }
@@ -234,10 +278,12 @@ export default function SheetGrid({ fileId }: { fileId: string }) {
     host.current.appendChild(box);
     const { univer, univerAPI } = createUniver({
       locale: LocaleType.EN_US,
-      locales: { [LocaleType.EN_US]: mergeLocales(coreEn, findEn) },
+      locales: { [LocaleType.EN_US]: mergeLocales(coreEn, findEn, filterEn, listEn) },
       presets: [
         UniverSheetsCorePreset({ container: box, toolbar: false, disableTextFormatAlert: true, disableTextFormatMark: true, menu: Object.fromEntries([...HIDDEN, ...(latest.current!.can_restructure ? [] : LAYOUT_MENUS)].map((id) => [id, { hidden: true }])), sheets: { disableForceStringAlert: true, disableForceStringMark: true } }),
         UniverSheetsFindReplacePreset(),
+        UniverSheetsFilterPreset(),
+        UniverSheetsDataValidationPreset(),
       ],
     });
     const fx = univerAPI as any;
@@ -248,8 +294,31 @@ export default function SheetGrid({ fileId }: { fileId: string }) {
     applying.current = true;
     const book = fx.createWorkbook(workbookOf(unit, start));
     if (!start.can_edit) book.setEditable?.(false);
-    const wanted = start.tabs.findIndex((t) => t.title === showTab.current);
+    const kept = view.current;
+    const wanted = start.tabs.findIndex((t) => t.title === (showTab.current || kept?.tab));
+    showTab.current = "";
     if (wanted > 0) book.setActiveSheet(`s${wanted}`);
+    // dropdowns and checkboxes the Google Sheet has
+    start.tabs.forEach((tab, i) => {
+      const ws = book.getSheetBySheetId(`s${i}`);
+      for (const [r, c, choices] of (tab.look?.lists ?? []).slice(0, 2000)) {
+        const rule = fx.newDataValidation();
+        ws.getRange(r, c).setDataValidation((choices ? rule.requireValueInList(choices) : rule.requireCheckbox()).build());
+      }
+    });
+    try {
+      start.tabs.forEach((tab, i) => {
+        const f = kept?.filters[tab.title];
+        if (!f) return;
+        const made = book.getSheetBySheetId(`s${i}`).getRange(0, 0, f.rows, f.cols).createFilter();
+        f.criteria.forEach((c: any) => made?.setColumnFilterCriteria(c.colId, c));
+      });
+      if (kept?.at && start.tabs[Math.max(wanted, 0)].title === kept.tab) {
+        const ws = book.getActiveSheet();
+        ws.setActiveRange(ws.getRange(...kept.at));
+        ws.scrollToCell?.(kept.at[0], kept.at[1]);
+      }
+    } catch { /* the sheet changed shape under the old place or filter: start fresh */ }
     applying.current = false;
     const undo = (univer as any).__getInjector().get(IUndoRedoService);
     grid.current = { api: fx, unit, clearUndo: () => undo.clearUndoRedo(unit) };
@@ -274,11 +343,33 @@ export default function SheetGrid({ fileId }: { fileId: string }) {
       const filled = latest.current!.tabs[b.tab].rows.length;
       const height = Math.max(1, Math.min(b.height, filled - b.row));
       if (height > COPY_ROWS) { ask.current.toast(`Copy at most ${COPY_ROWS.toLocaleString()} rows at once.`); return; }
-      const each = <T,>(of: (r: number, c: number) => T) => Array.from({ length: height }, (_, r) => Array.from({ length: b.width }, (_, c) => of(b.row + r, b.col + c)));
+      const hidden = hiddenRows(b.tab);
+      if (cut && Array.from({ length: height }, (_, r) => b.row + r).some((r) => hidden.has(r))) { ask.current.toast("Clear the filter before cutting across hidden rows."); return; }
+      const shownRows = Array.from({ length: height }, (_, r) => b.row + r).filter((r) => !hidden.has(r));
+      const each = <T,>(of: (r: number, c: number) => T) => shownRows.map((r) => Array.from({ length: b.width }, (_, c) => of(r, b.col + c)));
       const text = each((r, c) => shownAt(latest.current!.tabs[b.tab], r, c).replace(/[\t\n]+/g, " ")).map((line) => line.join("\t")).join("\n");
       memory = { text, row: b.row, col: b.col, holds: each((r, c) => textAt(b.tab, r, c)), cut };
       copyInside(text);
       if (cut && latest.current!.can_edit) b.ws.getRange(b.row, b.col, height, b.width).setValues(Array.from({ length: height }, () => Array.from({ length: b.width }, () => cell(""))));
+    };
+    // rows the person's own filter has hidden are never changed or copied
+    const hiddenRows = (tab: number): Set<number> => new Set<number>(fx.getActiveWorkbook().getSheetBySheetId(`s${tab}`)?.getFilter?.()?.getFilteredOutRows?.() ?? []);
+    tools.current = {
+      block: () => {
+        const b = activeBlock();
+        if (!b) return null;
+        const t = latest.current!.tabs[b.tab];
+        return { tab: t.title, row: b.row, col: b.col, height: b.height, width: b.width, rows: t.rows.length, used: Math.max(0, ...t.rows.map((r) => r.length)), look: t.look, style: looksOf(t).get(`${b.row}:${b.col}`) };
+      },
+      filter: () => {
+        const ws = fx.getActiveWorkbook().getActiveSheet();
+        const t = latest.current!.tabs[tabNo(ws.getSheetId())];
+        const width = Math.max(0, ...t.rows.map((r) => r.length));
+        const now = ws.getFilter?.();
+        if (now) now.remove();
+        else if (t.rows.length > 1 && width) ws.getRange(0, 0, t.rows.length, width).createFilter();
+        else ask.current.toast("A filter needs a heading row and some rows under it.");
+      },
     };
     const paste = async (text: string) => {
       const b = activeBlock();
@@ -314,9 +405,15 @@ export default function SheetGrid({ fileId }: { fileId: string }) {
       const name = id.replace(/^sheet\.(command|operation)\./, "");
       const insert = /^insert-multi-(rows|cols)-(above|after|before|right)$/.exec(name);
       const remove = /^remove-(row|col)-confirm$/.exec(name);
-      if (!insert && !remove && !["move-rows", "move-cols", "insert-sheet", "remove-sheet-confirm", "copy-sheet", "set-worksheet-name", "set-worksheet-order", "set-tab-color"].includes(name)) return false;
+      const toggle = /^set-range-(bold|italic|underline|stroke)$/.exec(name);
+      if (!insert && !remove && !toggle && !["move-rows", "move-cols", "insert-sheet", "remove-sheet-confirm", "copy-sheet", "set-worksheet-name", "set-worksheet-order", "set-tab-color"].includes(name)) return false;
       if (!now.can_restructure) { ask.current.toast("You can change values, but not rows, columns or tabs."); return true; }
-      if (insert && b) {
+      if (toggle && b) {
+        const key = ({ bold: "bold", italic: "italic", underline: "underline", stroke: "strikethrough" } as const)[toggle[1] as "bold"];
+        const now_ = looksOf(now.tabs[b.tab]).get(`${b.row}:${b.col}`);
+        const on = ({ bold: now_?.b, italic: now_?.i, underline: now_?.u, strikethrough: now_?.s } as Record<string, number | undefined>)[key];
+        reshape({ op: "format", tab, index: b.row, count: b.height, col: b.col, width: b.width, [key]: !on });
+      } else if (insert && b) {
         const rows = insert[1] === "rows", after = insert[2] === "after" || insert[2] === "right";
         const start = rows ? b.row : b.col, size = rows ? b.height : b.width;
         reshape({ op: rows ? "insert_rows" : "insert_cols", tab, index: after ? start + size : start, count: p?.value ?? 1 });
@@ -369,17 +466,20 @@ export default function SheetGrid({ fileId }: { fileId: string }) {
         const tab = tabNo(e.params.subUnitId);
         const changes: Change[] = [], again: { row: number; col: number }[] = [];
         const ws = fx.getActiveWorkbook().getSheetBySheetId(e.params.subUnitId);
+        const hidden = hiddenRows(tab);
         for (const [r, line] of Object.entries<any>(e.params.cellValue ?? {}))
           for (const [c, data] of Object.entries<any>(line ?? {})) {
             const row = Number(r), col = Number(c);
             if (data && !("v" in data) && !data.p && !data.f && !data.si) continue;   // looks only
             // a filled-down formula is shared between cells: the grid knows what each one reads as
-            const value = !data ? "" : data.f || data.si ? ws.getRange(row, col).getFormula()
+            let value: string = !data ? "" : data.f || data.si ? ws.getRange(row, col).getFormula()
               : String(data.v ?? data.p?.body?.dataStream?.replace(/[\r\n]+$/, "") ?? "");
+            if (ticksOf(latest.current!.tabs[tab]).has(`${row}:${col}`)) value = value === "1" ? "TRUE" : value === "0" ? "FALSE" : value;
             const expected = textAt(tab, row, col);
             again.push({ row, col });
             if (value === expected) continue;
             if (!latest.current!.can_edit) continue;
+            if (hidden.has(row)) { setNotice("Rows hidden by your filter were left as they were."); continue; }
             changes.push({ row, col, expected, value });
           }
         // after the command has finished: put right what was not accepted, and keep every cell plain text
@@ -412,6 +512,19 @@ export default function SheetGrid({ fileId }: { fileId: string }) {
     window.addEventListener("paste", pasted, true);
 
     return () => {
+      try {
+        const ws = book.getActiveSheet(), r = ws.getSelection()?.getActiveRange();
+        const filters: View["filters"] = {};
+        // by tab title, since tabs may have been moved
+        start.tabs.forEach((tab, i) => {
+          const f = book.getSheetBySheetId(`s${i}`)?.getFilter?.();
+          if (!f) return;
+          const area = f.getRange(), cols = area.getWidth();
+          const criteria = Array.from({ length: cols }, (_, c) => f.getColumnFilterCriteria(area.getColumn() + c)).filter(Boolean) as object[];
+          filters[tab.title] = { rows: area.getHeight(), cols, criteria };
+        });
+        view.current = { tab: start.tabs[tabNo(ws.getSheetId())]?.title ?? "", at: r ? [r.getRow(), r.getColumn(), r.getHeight(), r.getWidth()] : null, filters };
+      } catch { view.current = null; }
       window.removeEventListener("keydown", keys, true);
       window.removeEventListener("paste", pasted, true);
       listeners.forEach((l: any) => l.dispose());
@@ -449,6 +562,7 @@ export default function SheetGrid({ fileId }: { fileId: string }) {
         </div>
       </div>
       {sheet.error && <div className="pad" style={{ paddingTop: 0 }}><div className="error" role="alert">The copy could not be refreshed, so it may be out of date. {sheet.error}</div></div>}
+      {sheet.can_edit && <SheetTools canChange={sheet.can_restructure} block={() => tools.current?.block() ?? null} filter={() => tools.current?.filter()} apply={(change) => reshape(change)} />}
       <div className="univer-wrap">
         {/* floats over the grid, so the cells do not move under the pointer when it appears */}
         {notice && <div className="banner univer-notice" role="alert"><span>{notice}</span><button type="button" className="btn sm" onClick={() => setNotice("")}>OK</button></div>}

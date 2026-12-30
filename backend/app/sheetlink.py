@@ -27,6 +27,7 @@ from sqlalchemy.orm import Session
 from .config import get_settings
 from .db import SessionLocal
 from .models import File, Project, SheetLink, now
+from . import sheetlook
 from .registers import GoogleSheets, RegisterError, reads_last_minute
 from .storage import get_storage
 
@@ -57,15 +58,21 @@ def _ref(tab: str, cell: str = "") -> str:
 class SheetClient(GoogleSheets):
     """The Google Sheets API calls a linked sheet needs."""
 
-    def _grid(self, **params) -> dict:
+    def _grid(self, looks: bool = False, **params) -> dict:
         """Title, tabs, shown values and formulas in one request (one read of Google's limit)."""
         fields = ("properties.title,sheets(properties(title,sheetType,tabColorStyle),"
                   "data(rowData(values(formattedValue,userEnteredValue(formulaValue),effectiveValue(errorValue)))))")
+        if looks:
+            # one "data(...)" holding both the values and the looks
+            fields = ("properties.title,sheets(properties(title,sheetType,tabColorStyle,gridProperties),"
+                      "data(rowData(values(formattedValue,userEnteredValue(formulaValue),effectiveValue(errorValue),"
+                      "effectiveFormat(backgroundColor,textFormat,horizontalAlignment,verticalAlignment,wrapStrategy,borders),"
+                      "dataValidation)),columnMetadata(pixelSize),rowMetadata(pixelSize)),merges,conditionalFormats(ranges))")
         return self._call("GET", "", params={"fields": fields, **params})
 
-    def read(self) -> tuple[str, list[dict]]:
+    def read(self, looks: bool = False) -> tuple[str, list[dict]]:
         """The whole sheet: title, and per tab the values as shown plus which cells hold formulas."""
-        got = self._grid()
+        got = self._grid(looks=looks)
         tabs = []
         for sheet in got["sheets"]:
             if sheet["properties"].get("sheetType", "GRID") != "GRID":
@@ -89,6 +96,9 @@ class SheetClient(GoogleSheets):
             rgb = sheet["properties"].get("tabColorStyle", {}).get("rgbColor")
             if errors:
                 tab["errors"] = errors
+            appearance = sheetlook.look(sheet) if looks else {}
+            if appearance:
+                tab["look"] = appearance
             if rgb is not None:
                 tab["color"] = "#" + "".join(f"{round(rgb.get(k, 0) * 255):02x}" for k in ("red", "green", "blue"))
             tabs.append(tab)
@@ -114,9 +124,9 @@ class SheetClient(GoogleSheets):
         self._call("POST", "/values:batchUpdate", json={"valueInputOption": "USER_ENTERED", "data": [
             {"range": _ref(tab, a1(r, c)), "values": [[v]]} for r, c, v in cells]})
 
-    def change_layout(self, request: dict) -> None:
-        """One change to rows, columns or tabs. Google keeps formulas and formatting in step."""
-        self._call("POST", ":batchUpdate", json={"requests": [request]})
+    def change_layout(self, *requests: dict) -> None:
+        """Changes to rows, columns, tabs or appearance, all or none. Google keeps formulas and formatting in step."""
+        self._call("POST", ":batchUpdate", json={"requests": list(requests)})
 
     def append(self, tab: str, values: list[str]) -> None:
         # Google adds the row itself, so two people adding at once get two rows, never one over the other.
@@ -167,6 +177,7 @@ def _tidy(tabs: list[dict]) -> list[dict]:
         formulas = [f for f in t.get("formulas", []) if f[0] < len(rows) and f[1] < width]
         out.append({"title": t["title"], "rows": rows, "formulas": formulas,
                     **({"errors": t["errors"]} if t.get("errors") else {}),
+                    **({"look": t["look"]} if t.get("look") else {}),
                     **({"color": t["color"]} if t.get("color") else {})})
     return out
 
@@ -207,7 +218,8 @@ def store(link: SheetLink, f: File, tabs: list[dict]) -> bool:
 def refresh(db: Session, link: SheetLink, client=None) -> bool:
     """Fetches the sheet from Google into the copy. The caller holds the lock on `link`."""
     try:
-        title, tabs = (client or make_client(link.sheet_id)).read()
+        size = sum(len(t["rows"]) * len(t["rows"][0]) for t in (link.data or {}).get("tabs", []) if t["rows"])
+        title, tabs = (client or make_client(link.sheet_id)).read(looks=size <= sheetlook.LOOK_CELLS)
         changed = store(link, link.file, _tidy(tabs))
         link.title, link.last_error = title[:300], ""
     except (SheetError, RegisterError) as exc:

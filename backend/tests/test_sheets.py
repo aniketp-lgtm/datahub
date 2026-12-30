@@ -22,7 +22,7 @@ class FakeGoogle:
             raise sheetlink.SheetError("DataHub may not open this sheet. Share it with robot@example.com as an Editor.")
         self.book = self.books[sheet_id]
 
-    def read(self):
+    def read(self, looks=False):
         return self.book["title"], [{"title": name, "rows": [list(r) for r in rows],
                                      "formulas": [[r, c, str(v)] for r, row in enumerate(rows) for c, v in enumerate(row) if str(v).startswith("=")],
                                      **({"color": self.book["colors"][name]} if name in self.book.get("colors", {}) else {})}
@@ -55,8 +55,17 @@ class FakeGoogle:
             ids.setdefault(name, max(ids.values(), default=0) + 1)
         return {name: ids[name] for name in self.book["tabs"]}
 
-    def change_layout(self, request):
+    def change_layout(self, *requests):
+        for request in requests:
+            self._change(request)
+
+    def _change(self, request):
         (kind, r), = request.items()
+        if kind in ("repeatCell", "updateBorders", "mergeCells", "unmergeCells", "sortRange", "setDataValidation",
+                    "deleteDuplicates", "textToColumns", "addConditionalFormatRule", "deleteConditionalFormatRule") \
+                or (kind == "updateSheetProperties" and r["fields"].startswith("gridProperties")):
+            self.calls.append((kind, r))
+            return
         tabs, ids = self.book["tabs"], self.tabs()
         named = {v: k for k, v in ids.items()}
         order = list(tabs)
