@@ -69,9 +69,13 @@ until the move to production hosting.
   one sheet are taken one at a time with a single short lock, so there is nothing to deadlock.
   Formula cells are read-only here. The sheet must be shared with the service account as an Editor.
 
-Not built: virus scan and audio transcription (need a paid worker) and email sending (the
-administrator is shown the confirmation link instead, unless SMTP is configured). Notifications are
-in-site only.
+Not built: virus scan and audio transcription (need a paid worker).
+
+With SMTP configured, DataHub emails account set-up links, access requests (to the project manager,
+the group's managers and administrators) and their answers (to the person who asked). The reason
+typed with a request is not emailed. Switching off "Access updates" stops the access emails. Without
+SMTP the administrator is shown the set-up link instead. All other notifications are in-site only.
+Render's free web services block SMTP ports, so email needs a paid plan or another host.
 
 ## How it is put together
 
@@ -151,7 +155,7 @@ All settings are environment variables; see `backend/.env.example`. Secrets are 
 | `COOKIE_SECURE` | `true` whenever the site is served over https |
 | `MAX_UPLOAD_MB` | Largest upload |
 | `STORAGE_BACKEND` | `local` (temporary) or `s3` |
-| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM` | Optional: send confirmation links by email |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM` | Optional: send set-up links and access-request emails |
 | `ASK_ENABLED`, `ASK_MODEL_ID`, `ASK_REGION`, `ASK_DAILY_LIMIT` | Optional: the assistant (below). Off by default; region `ap-south-1`, 50 questions per person per day |
 | `GOOGLE_SERVICE_ACCOUNT_JSON` | Optional: the service account key that lets DataHub read model sheets and write registers |
 | `PUBLIC_URL` | Address used in emailed links (on Render it is detected automatically) |

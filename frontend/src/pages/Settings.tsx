@@ -475,7 +475,7 @@ function Switch({ on, onChange, label, locked }: { on: boolean; onChange?: (v: b
 }
 
 function NotificationsSection({ data }: Section) {
-  const { me, toast, refreshMe } = useApp();
+  const { me, config, toast, refreshMe } = useApp();
   const [n, setN] = useState({ access: me.prefs.notify_access, files: me.prefs.notify_files });
   const [error, setError] = useState("");
   const set = async (patch: Partial<typeof n>) => {
@@ -501,7 +501,7 @@ function NotificationsSection({ data }: Section) {
         </ul>
       </div>
       {error && <div className="error" role="alert">{error}</div>}
-      <div className="small">Notifications are shown inside DataHub only. Email notifications are not available on this setup.</div>
+      <div className="small">{config.email ? "Access requests and their answers are also emailed to you. Switching off Access updates stops both. Everything else is shown inside DataHub only." : "Notifications are shown inside DataHub only. Email notifications are not available on this setup."}</div>
     </section>
   );
 }

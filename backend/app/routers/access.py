@@ -1,13 +1,14 @@
 """Who can see which project: grants, revokes and access requests."""
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from .. import audit, notify
+from .. import audit, mailer, notify
 from .. import permissions as perm
+from ..config import get_settings
 from ..db import get_db
 from ..models import AccessRequest, GroupManager, Project, ProjectAccess, User, now
 from ..schemas import AccessRequestIn, GrantIn
@@ -23,6 +24,15 @@ def _refuse(db: Session, actor: User, project: Project, what: str, exc: HTTPExce
     audit.log(db, actor, "Refused: " + what, project_id=project.id, detail=str(exc.detail))
     db.commit()
     raise exc
+
+
+def _email(db: Session, background: BackgroundTasks, user_ids, subject: str, lines: str, path: str) -> None:
+    """Emails the people just told inside DataHub, after the reply has gone. People who switched
+    "Access updates" off were not told, so they get no email either."""
+    to = list(db.scalars(select(User.email).where(User.id.in_(user_ids), User.is_active)))
+    text = (f"{lines}\n\nOpen DataHub:\n{get_settings().site_url}{path}\n\n"
+            "You can stop these emails in DataHub under Settings, Notifications (Access updates).\n")
+    background.add_task(mailer.send, to, "DataHub: " + subject, text)
 
 
 @router.get("/projects/{project_id}/access")
@@ -124,7 +134,7 @@ def revoke_access(project_id: uuid.UUID, user_id: uuid.UUID, user: User = Depend
 # ---- access requests ----
 
 @router.post("/access-requests", status_code=201)
-def request_access(body: AccessRequestIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+def request_access(body: AccessRequestIn, background: BackgroundTasks, user: User = Depends(current_user), db: Session = Depends(get_db)):
     project = db.get(Project, body.project_id)
     if project is None or project.archived or project.deleted_at is not None:
         raise HTTPException(404, "Not found")
@@ -138,7 +148,8 @@ def request_access(body: AccessRequestIn, user: User = Depends(current_user), db
     audit.log(db, user, "Access requested", project_id=project.id, detail=body.level)
     # the people who decide it, plus every administrator (who can decide anything), and a receipt for the sender
     admins = list(db.scalars(select(User.id).where(User.system_role == "admin", User.is_active)))
-    notify.send(db, [*notify.deciders(db, project), *admins], "request", f"{user.name} asks for {WORDS[body.level]} access to {project.name}",
+    asks = f"{user.name} asks for {WORDS[body.level]} access to {project.name}"
+    told = notify.send(db, [*notify.deciders(db, project), *admins], "request", asks,
                 (f"Reason: {body.reason.strip()} " if body.reason.strip() else "") + "Approve or decline it on the Access page.", f"/access?project={project.id}", skip=user.id)
     notify.send(db, [user.id], "request", f"You asked for {WORDS[body.level]} access to {project.name}",
                 "It is waiting for a project manager or manager to decide. You will be told the answer here.", "/")
@@ -146,6 +157,8 @@ def request_access(body: AccessRequestIn, user: User = Depends(current_user), db
         db.commit()
     except IntegrityError:  # two clicks at once
         raise HTTPException(409, "You already have a pending request for this project")
+    # the reason stays inside DataHub: only who, what and which project leave by email
+    _email(db, background, told, asks, asks + ". Approve or decline it on the Access page.", f"/access?project={project.id}")
     return {"id": req.id}
 
 
@@ -167,7 +180,7 @@ def list_requests(user: User = Depends(current_user), db: Session = Depends(get_
 
 
 @router.post("/access-requests/{request_id}/{decision}")
-def decide_request(request_id: uuid.UUID, decision: str, user: User = Depends(current_user),
+def decide_request(request_id: uuid.UUID, decision: str, background: BackgroundTasks, user: User = Depends(current_user),
                    db: Session = Depends(get_db)):
     if decision not in ("approve", "decline"):
         raise HTTPException(404, "Not found")
@@ -188,14 +201,16 @@ def decide_request(request_id: uuid.UUID, decision: str, user: User = Depends(cu
             db.add(ProjectAccess(user_id=target.id, project_id=project.id, level=req.level, granted_by=user.id))
         req.status = "approved"
         audit.log(db, user, "Access request approved", project_id=project.id, detail=f"{target.email}: {req.level}")
-        notify.send(db, [target.id], "request", f"Your request for {project.name} was approved",
-                    f"You now have {WORDS[req.level]} access. Approved by {user.name}.", f"/projects/{project.id}")
+        answer, detail = f"Your request for {project.name} was approved", f"You now have {WORDS[req.level]} access. Approved by {user.name}."
+        path = f"/projects/{project.id}"
     else:
         if target.id == user.id:
             raise perm.forbidden("You cannot decide your own request")
         req.status = "declined"
         audit.log(db, user, "Access request declined", project_id=project.id, detail=target.email)
-        notify.send(db, [target.id], "request", f"Your request for {project.name} was declined", "", "/")
+        answer, detail, path = f"Your request for {project.name} was declined", "", "/"
+    told = notify.send(db, [target.id], "request", answer, detail, path)
     req.decided_by, req.decided_at = user.id, now()
     db.commit()
+    _email(db, background, told, answer, f"{answer}. {detail}".strip(), path)
     return {"ok": True}

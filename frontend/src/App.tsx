@@ -44,7 +44,7 @@ function WakingNotice() {
 export default function App() {
   const [down, setDown] = useState(false); // the server could not be reached at all
   const [me, setMe] = useState<Me | null | undefined>(undefined); // undefined = still checking
-  const [config, setConfig] = useState({ test_mode: false, max_upload_mb: 500, temporary_storage: false, assistant: false });
+  const [config, setConfig] = useState({ test_mode: false, max_upload_mb: 500, temporary_storage: false, assistant: false, email: false });
   const [toastMsg, setToastMsg] = useState("");
   const [pending, setPending] = useState(0);
   const [dupes, setDupes] = useState(0);

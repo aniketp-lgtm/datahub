@@ -148,6 +148,7 @@ def public_config():
     s = get_settings()
     return {"test_mode": s.test_mode, "max_upload_mb": s.max_upload_mb,
             "temporary_storage": s.storage_backend != "s3",
+            "email": bool(s.smtp_host),
             "assistant": ask.enabled()}
 
 

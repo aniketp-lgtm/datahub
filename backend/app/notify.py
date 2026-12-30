@@ -8,9 +8,9 @@ from . import prefs
 from .models import GroupManager, Notification, Project, ProjectAccess, User
 
 
-def send(db: Session, user_ids, kind: str, title: str, body: str = "", link: str = "", skip=None) -> None:
+def send(db: Session, user_ids, kind: str, title: str, body: str = "", link: str = "", skip=None) -> list[uuid.UUID]:
     """Adds notifications to the current transaction (the caller commits).
-    People who switched this category off in Settings are skipped; security notices cannot be switched off."""
+    People who switched this category off in Settings are skipped; security notices cannot be switched off. Returns who was told."""
     ids = {u for u in user_ids if u is not None and u != skip}
     category = prefs.category_of(kind)
     if ids and category != "security":
@@ -19,6 +19,7 @@ def send(db: Session, user_ids, kind: str, title: str, body: str = "", link: str
         ids -= off
     for uid in ids:
         db.add(Notification(user_id=uid, kind=kind, title=title[:300], body=body[:500], link=link[:300]))
+    return list(ids)
 
 
 def deciders(db: Session, project: Project) -> list[uuid.UUID]:
