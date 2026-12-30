@@ -24,6 +24,7 @@ import Registers from "./pages/Registers";
 import Contacts from "./pages/Contacts";
 import Settings from "./pages/Settings";
 import Notice from "./pages/Notice";
+import Assistant from "./Assistant";
 
 const ROLE = { admin: "Administrator", manager: "Manager", user: "Employee" };
 
@@ -43,7 +44,7 @@ function WakingNotice() {
 export default function App() {
   const [down, setDown] = useState(false); // the server could not be reached at all
   const [me, setMe] = useState<Me | null | undefined>(undefined); // undefined = still checking
-  const [config, setConfig] = useState({ test_mode: false, max_upload_mb: 500, temporary_storage: false });
+  const [config, setConfig] = useState({ test_mode: false, max_upload_mb: 500, temporary_storage: false, assistant: false });
   const [toastMsg, setToastMsg] = useState("");
   const [pending, setPending] = useState(0);
   const [dupes, setDupes] = useState(0);
@@ -249,6 +250,7 @@ export default function App() {
           </div>
         </main>
       </div>
+      {config.assistant && <Assistant />}
       {toastMsg && <div className="toast" role="status">{toastMsg}</div>}
       {dialog && <Dialog key={dialog.title + ("message" in dialog ? dialog.message : "")} req={dialog} />}
     </AppCtx.Provider>

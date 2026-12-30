@@ -152,7 +152,7 @@ All settings are environment variables; see `backend/.env.example`. Secrets are 
 | `MAX_UPLOAD_MB` | Largest upload |
 | `STORAGE_BACKEND` | `local` (temporary) or `s3` |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM` | Optional: send confirmation links by email |
-| `ASK_ENABLED`, `ASK_MODEL_ID`, `ASK_REGION`, `ASK_DAILY_LIMIT` | Optional: the Ask box (below). Off by default; region `ap-south-1`, 50 questions per person per day |
+| `ASK_ENABLED`, `ASK_MODEL_ID`, `ASK_REGION`, `ASK_DAILY_LIMIT` | Optional: the assistant (below). Off by default; region `ap-south-1`, 50 questions per person per day |
 | `GOOGLE_SERVICE_ACCOUNT_JSON` | Optional: the service account key that lets DataHub read model sheets and write registers |
 | `PUBLIC_URL` | Address used in emailed links (on Render it is detected automatically) |
 
@@ -188,15 +188,16 @@ TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:5432/datahub_test python -m py
 - Have a lawyer review the notice wording before real data is stored.
 - **Common contacts controls:** emails and phone numbers are masked in the list; people who can upload to a project (and managers and administrators) can show them, and each reveal is written to the audit log. Search only matches email and phone for people who may show them. Administrators can remove a person from Common contacts for good (only scrambled fingerprints are kept, made with `SECRET_KEY`, so changing that key makes removals stop matching); erasing an account does the same.
 
-## The Ask box (questions about a master sheet)
+## The assistant
 
-Turns a question such as "how many directors are in Pune?" into ordinary filters, using a model on Amazon Bedrock.
-DataHub runs the filters with the person's own permissions and words the answer itself.
+A chat button on every page, which can be dragged anywhere. It answers questions about the projects, files,
+documents, master sheets, members and activity that the signed-in person can see, using a model on Amazon Bedrock.
+Voice uses the browser's own speech recognition and speech (not available in Firefox).
 
-- Sent to the AI: the question, column names, and up to 60 common values of category columns (job title, city,
-  status and the like). Never records, search results, names, emails or phone numbers from the sheet.
-- It can only read. A question it cannot express exactly is refused rather than guessed.
-- Every question is written to the audit log.
+- Every lookup runs as that person, through the same permission checks as the screens. It can only read.
+- **Sent to the AI:** the question, the recent chat, and whatever data the answer needs (rows, document text,
+  names, activity). Email addresses and phone numbers are always hidden first, also for administrators.
+- Every question is written to the audit log. The chat itself is not stored.
 
 To turn it on, on a server running in AWS:
 

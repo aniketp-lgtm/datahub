@@ -50,7 +50,7 @@ class Settings(BaseSettings):
     retention_notifications_days: int = 180
     retention_deactivated_days: int = 365
 
-    # The Ask box (questions in ordinary words, through Amazon Bedrock). Off until both of the first two are set.
+    # The assistant (chat over the data, through Amazon Bedrock). Off until both of the first two are set.
     ask_enabled: bool = False
     ask_model_id: str = ""              # from the Bedrock console; choose an India inference profile to keep data in India
     ask_region: str = "ap-south-1"

@@ -755,3 +755,17 @@ select[aria-label="Group by"]{width:auto;max-width:200px}
 table.vgrid .vnote{position:absolute;top:0;right:0;border-style:solid;border-width:0 9px 9px 0;border-color:transparent var(--accent) transparent transparent}
 .viewers{margin-right:auto;margin-left:12px}
 .vside textarea{width:100%;resize:vertical}
+
+/* the assistant: a button that can be dragged anywhere, and the chat it opens */
+.as-fab-wrap{position:fixed;z-index:45}
+.as-fab{width:54px;height:54px;border-radius:50%;border:none;background:var(--accent);color:#fff;font-weight:600;cursor:grab;touch-action:none;box-shadow:var(--shadow-pop)}
+.as-panel{position:fixed;z-index:45;width:min(380px,calc(100vw - 16px));height:min(560px,calc(100dvh - 16px));display:flex;flex-direction:column;box-shadow:var(--shadow-pop);overflow:hidden}
+.as-head{display:flex;align-items:center;gap:8px;padding:6px 8px 6px 14px;border-bottom:1px solid var(--line);cursor:move;touch-action:none;user-select:none;-webkit-user-select:none}
+.as-log{flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:8px;padding:12px}
+.as-msg{max-width:88%;padding:8px 11px;border-radius:var(--r-lg);white-space:pre-wrap;overflow-wrap:anywhere;font-size:13.5px}
+.as-msg.user{align-self:flex-end;background:var(--accent);color:#fff}
+.as-msg.assistant{align-self:flex-start;background:var(--surface-2)}
+.as-msg.err{border:1px solid var(--line-strong)}
+.as-input{display:flex;gap:6px;padding:8px 10px 0}
+.as-input input{flex:1;min-width:0}
+.as-foot{display:flex;flex-direction:column;gap:4px;padding:8px 12px 10px}

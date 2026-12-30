@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useState } from "react";
 import { Me } from "./api";
 
-export type Ctx = { me: Me; config: { test_mode: boolean; max_upload_mb: number; temporary_storage: boolean }; toast: (m: string) => void; refreshMe: () => void;
+export type Ctx = { me: Me; config: { test_mode: boolean; max_upload_mb: number; temporary_storage: boolean; assistant?: boolean }; toast: (m: string) => void; refreshMe: () => void;
   /** Asks the person to confirm. Resolves true only when they press the action button. */
   confirm: (message: string, opts?: { title?: string; action?: string; danger?: boolean }) => Promise<boolean>;
   /** Asks for one line of text. Resolves null when cancelled. */
