@@ -17,7 +17,10 @@ function useDrag(key: string) {
     const w = box.current?.offsetWidth ?? 60, h = box.current?.offsetHeight ?? 60;
     return { x: Math.min(Math.max(8, p.x), Math.max(8, window.innerWidth - w - 8)), y: Math.min(Math.max(8, p.y), Math.max(8, window.innerHeight - h - 8)) };
   };
-  useEffect(() => { const fit = () => setPos((p) => keep(p)); fit(); window.addEventListener("resize", fit); return () => window.removeEventListener("resize", fit); });  // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    // the same object when nothing moves: a new one on every render would redraw for ever and stop other parts of the page loading
+    const fit = () => setPos((p) => { const next = keep(p); return next.x === p.x && next.y === p.y ? p : next; }); fit(); window.addEventListener("resize", fit); return () => window.removeEventListener("resize", fit);
+  });  // eslint-disable-line react-hooks/exhaustive-deps
   const down = (e: React.PointerEvent) => {
     if (e.button !== 0) return;
     const from = { px: e.clientX, py: e.clientY, ...pos };
