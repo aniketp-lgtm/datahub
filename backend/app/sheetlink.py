@@ -124,6 +124,48 @@ class SheetClient(GoogleSheets):
         self._call("POST", "/values:batchUpdate", json={"valueInputOption": "USER_ENTERED", "data": [
             {"range": _ref(tab, a1(r, c)), "values": [[v]]} for r, c, v in cells]})
 
+    def raw(self) -> dict[str, dict]:
+        """Every tab's cells exactly as entered (numbers as numbers, formulas as formulas), and the grid's size."""
+        got = self._call("GET", "", params={"fields": "sheets(properties(sheetId,title,sheetType,gridProperties(rowCount,columnCount)),"
+                                                      "data(rowData(values(userEnteredValue))))"})
+        tabs = {}
+        for sheet in got.get("sheets", []):
+            p = sheet["properties"]
+            if p.get("sheetType", "GRID") != "GRID":
+                continue
+            rows = [[c.get("userEnteredValue") for c in r.get("values", [])]
+                    for r in (sheet.get("data") or [{}])[0].get("rowData", [])]
+            for line in rows:
+                while line and line[-1] is None:
+                    line.pop()
+            while rows and not rows[-1]:
+                rows.pop()
+            size = p.get("gridProperties", {})
+            tabs[p["title"]] = {"id": p.get("sheetId", 0), "rows": rows,
+                                "size": [size.get("rowCount", 1000), size.get("columnCount", 26)]}
+        return tabs
+
+    def put_back(self, tab: str, rows: list[list]) -> None:
+        """Makes a tab's cells exactly these, clearing the rest. Formatting stays."""
+        now_ = self.raw()[tab]
+        height, width = now_["size"]
+        need_h, need_w = len(rows), max((len(r) for r in rows), default=0)
+        requests = []
+        if need_h > height or need_w > width:
+            requests.append({"updateSheetProperties": {"properties": {"sheetId": now_["id"], "gridProperties": {
+                "rowCount": max(height, need_h), "columnCount": max(width, need_w)}},
+                "fields": "gridProperties.rowCount,gridProperties.columnCount"}})
+        cover_h = max(need_h, len(now_["rows"]))
+        cover_w = max(need_w, max((len(r) for r in now_["rows"]), default=0))
+        if not cover_h or not cover_w:
+            return
+        requests.append({"updateCells": {
+            "range": {"sheetId": now_["id"], "startRowIndex": 0, "startColumnIndex": 0,
+                      "endRowIndex": cover_h, "endColumnIndex": cover_w},
+            "rows": [{"values": [{"userEnteredValue": v} if v else {} for v in line]} for line in rows],
+            "fields": "userEnteredValue"}})
+        self.change_layout(*requests)
+
     def change_layout(self, *requests: dict) -> None:
         """Changes to rows, columns, tabs or appearance, all or none. Google keeps formulas and formatting in step."""
         self._call("POST", ":batchUpdate", json={"requests": list(requests)})

@@ -55,6 +55,15 @@ class FakeGoogle:
             ids.setdefault(name, max(ids.values(), default=0) + 1)
         return {name: ids[name] for name in self.book["tabs"]}
 
+    def raw(self):
+        def value(v):
+            return None if v == "" else {"formulaValue": v} if str(v).startswith("=") else {"stringValue": str(v)}
+        return {t: {"id": i, "size": [1000, 26], "rows": [[value(v) for v in r] for r in rows]}
+                for i, (t, rows) in enumerate(self.book["tabs"].items())}
+
+    def put_back(self, tab, rows):
+        self.book["tabs"][tab] = [["" if v is None else next(iter(v.values())) for v in r] for r in rows]
+
     def change_layout(self, *requests):
         for request in requests:
             self._change(request)

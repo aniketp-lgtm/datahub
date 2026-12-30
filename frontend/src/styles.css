@@ -664,3 +664,29 @@ table.sheet td.insel{background:var(--accent-soft)}
 .tool-b{font-weight:700}.tool-i{font-style:italic}.tool-u{text-decoration:underline}.tool-s{text-decoration:line-through}
 .tool-colour{display:inline-flex;align-items:center;gap:4px;font-size:13px;cursor:pointer}
 .tool-colour input{width:28px;height:28px;padding:0;border:1px solid var(--line-strong);border-radius:var(--r);background:none}
+.sheet-people{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:6px 12px;font-size:13px;border-top:1px solid var(--line)}
+.sheet-status{display:flex;justify-content:space-between;gap:12px;min-height:28px;padding:5px 12px;font-size:13px;color:var(--muted);border-top:1px solid var(--line)}
+.sheet-panel{border-top:1px solid var(--line);padding:10px 12px}
+.sheet-panel-tabs{display:flex;flex-wrap:wrap;gap:6px}
+.sheet-panel .sheet-notes{list-style:none;margin:8px 0 0;padding:0;max-height:460px;overflow:auto}
+.sheet-panel .sheet-notes li{padding:8px 0;border-bottom:1px solid var(--line)}
+.sheet-panel .sheet-notes li p{margin:4px 0;white-space:pre-wrap;overflow-wrap:anywhere}
+.sheet-panel .sheet-notes li.done{opacity:.6}
+.sheet-panel .sheet-notes li>.btn,.sheet-panel .sheet-notes li>select{margin-left:8px;width:auto}
+.comment-new{display:flex;gap:6px;margin-top:10px}.comment-new input{flex:1}
+.view-new{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-top:10px;font-size:13px}
+.view-new label{display:flex;gap:4px;align-items:center}.view-new select{width:auto;height:30px}
+.view-table{overflow:auto;max-height:360px}.view-table .num{text-align:right;font-variant-numeric:tabular-nums}
+.sheet-chart{margin:8px 0;max-width:680px}
+.sheet-chart figcaption{display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:13px}
+.chart-tip{flex:1;color:var(--muted)}
+.sheet-chart svg{width:100%;height:auto;display:block}
+.sheet-chart text{font-size:11px;fill:var(--muted)}
+.sheet-chart .grid-line{stroke:var(--line);stroke-width:1}
+.chart-mark{fill:#2a78d6}.chart-mark.on{fill:#1c5cab}
+.chart-line{fill:none;stroke:#2a78d6;stroke-width:2}
+.sheet-panel .muted{color:var(--muted);font-size:13px}
+.sheet-people .person{padding:2px 8px;border-radius:var(--r);background:var(--accent-soft);color:var(--accent-ink)}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]) .chart-mark{fill:#3987e5}:root:not([data-theme="light"]) .chart-line{stroke:#3987e5;fill:none}}
+:root[data-theme="dark"] .chart-mark{fill:#3987e5}
+:root[data-theme="dark"] .chart-line{stroke:#3987e5;fill:none}

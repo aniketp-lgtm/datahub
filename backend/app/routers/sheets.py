@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from .. import audit, sheetlink
 from .. import formulas
 from .. import sheetlook
+from .. import sheettrack
 from .. import permissions as perm
 from ..sheetutil import service_account_email, sheet_id_from
 from ..db import get_db
@@ -326,9 +327,12 @@ def paste_block(file_id: uuid.UUID, body: PasteIn, user: User = Depends(current_
                     raise HTTPException(409, {"kind": "formula", "message": f"{sheetlink.a1(r, c)} holds a formula. Nothing was pasted."})
                 if (str(rows[r][c]) if r < len(rows) and c < len(rows[r]) else "") != seen:
                     raise HTTPException(409, {"kind": "changed", "message": f"{sheetlink.a1(r, c)} was changed by someone else. Nothing was pasted: check and paste again."})
+        sheettrack.snapshot(db, client, link, user, "before a paste")
         client.set_block(body.tab, body.row, body.col, values)
     except (sheetlink.SheetError, RegisterError) as exc:
         raise HTTPException(502, str(exc))
+    sheettrack.changed(db, f.id, user, body.tab, [(body.row + i, body.col + j, body.expected[i][j], v)
+                                                  for i, line in enumerate(body.values) for j, v in enumerate(line)])
     sheetlink.refresh(db, link, client)
     audit.log(db, user, "Cells pasted into sheet", project_id=f.project_id, file_id=f.id,
               detail=f"{f.name} · {body.tab}!{sheetlink.a1(body.row, body.col)}: {len(values)} × {width} cells")
@@ -367,9 +371,11 @@ def edit_cells(file_id: uuid.UUID, body: EditIn, user: User = Depends(current_us
             shown = str(rows[c.row][c.col]) if c.row < len(rows) and c.col < len(rows[c.row]) else ""
             if held.get((c.row, c.col), shown) != c.expected:
                 raise HTTPException(409, {"kind": "changed", "message": f"{where} was changed by someone else, so your change was not saved. The sheet now shows theirs."})
+        sheettrack.snapshot(db, client, link, user, "before editing")
         client.set_cells(body.tab, writes)
     except (sheetlink.SheetError, RegisterError) as exc:
         raise HTTPException(502, str(exc))
+    sheettrack.changed(db, f.id, user, body.tab, [(c.row, c.col, c.expected, c.value) for c in body.cells])
     sheetlink.refresh(db, link, client)
     first = body.cells[0]
     at = f"{f.name} · {body.tab}!{sheetlink.a1(first.row, first.col)}"
@@ -400,7 +406,10 @@ def change_layout(file_id: uuid.UUID, body: LayoutIn, user: User = Depends(curre
             db.commit()                        # keep the newer copy, so the person can look and try again
             raise HTTPException(409, "The sheet changed while you were looking at it. Nothing was done: check and try again.")
         request, words = _layout_request(body, client.tabs(), link.data["tabs"])
+        if body.op.startswith("delete_") or body.op in ("sort", "dedupe", "split", "merge"):
+            sheettrack.snapshot(db, client, link, user, f"before: {words}", always=True)
         client.change_layout(*(request if isinstance(request, list) else [request]))
+        sheettrack.follow(db, f.id, body)
     except (sheetlink.SheetError, RegisterError) as exc:
         raise HTTPException(502, str(exc))
     sheetlink.refresh(db, link, client)

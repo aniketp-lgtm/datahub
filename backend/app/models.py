@@ -2,7 +2,7 @@
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import (BigInteger, Boolean, CheckConstraint, Computed, DateTime, ForeignKey, Index, Integer,
+from sqlalchemy import (BigInteger, Boolean, CheckConstraint, Computed, DateTime, ForeignKey, Index, Integer, LargeBinary,
                         String, Text, UniqueConstraint, text)
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB, TSVECTOR, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -434,3 +434,59 @@ class ConsentRecord(Base):
     version: Mapped[str] = mapped_column(String(20))
     at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     __table_args__ = (CheckConstraint("action in ('accepted', 'withdrawn')", name="ck_consent_action"),)
+
+
+class SheetComment(Base):
+    """A note on one cell of a linked sheet. Kept by DataHub; Google does not see it."""
+    __tablename__ = "sheet_comments"
+    id: Mapped[uuid.UUID] = pk()
+    file_id: Mapped[uuid.UUID] = fk("files.id", ondelete="CASCADE", index=True)
+    tab: Mapped[str] = mapped_column(String(200))
+    row: Mapped[int] = mapped_column(Integer)
+    col: Mapped[int] = mapped_column(Integer)
+    value: Mapped[str] = mapped_column(Text, default="")           # what the cell read when the note was written
+    text: Mapped[str] = mapped_column(Text)
+    user_id: Mapped[uuid.UUID] = fk("users.id")
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    user: Mapped[User] = relationship()
+
+
+class SheetCellChange(Base):
+    """What a cell held before and after a change made from DataHub."""
+    __tablename__ = "sheet_cell_changes"
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    file_id: Mapped[uuid.UUID] = fk("files.id", ondelete="CASCADE", index=True)
+    tab: Mapped[str] = mapped_column(String(200))
+    row: Mapped[int] = mapped_column(Integer)
+    col: Mapped[int] = mapped_column(Integer)
+    old: Mapped[str] = mapped_column(Text, default="")
+    new: Mapped[str] = mapped_column(Text, default="")
+    user_id: Mapped[uuid.UUID] = fk("users.id")
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    user: Mapped[User] = relationship()
+
+
+class SheetSnapshot(Base):
+    """The values and formulas of a whole linked sheet at one moment, so that they can be put back."""
+    __tablename__ = "sheet_snapshots"
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    file_id: Mapped[uuid.UUID] = fk("files.id", ondelete="CASCADE", index=True)
+    why: Mapped[str] = mapped_column(String(100), default="")
+    data: Mapped[bytes] = mapped_column(LargeBinary)               # gzipped JSON
+    cells: Mapped[int] = mapped_column(Integer, default=0)
+    user_id: Mapped[uuid.UUID] = fk("users.id")
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    user: Mapped[User] = relationship()
+
+
+class SheetView(Base):
+    """A saved chart or summary table over one tab, shared by everyone who can open the file."""
+    __tablename__ = "sheet_views"
+    id: Mapped[uuid.UUID] = pk()
+    file_id: Mapped[uuid.UUID] = fk("files.id", ondelete="CASCADE", index=True)
+    title: Mapped[str] = mapped_column(String(100))
+    tab: Mapped[str] = mapped_column(String(200))
+    config = mapped_column(JSONB, default=dict)
+    user_id: Mapped[uuid.UUID] = fk("users.id")
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)

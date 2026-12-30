@@ -18,6 +18,8 @@ import listEn from "@univerjs/preset-sheets-data-validation/locales/en-US";
 import "@univerjs/preset-sheets-filter/lib/index.css";
 import "@univerjs/preset-sheets-data-validation/lib/index.css";
 import SheetTools from "./SheetTools";
+import SheetPanel, { columnName, Spot } from "./SheetPanel";
+import { show, toNumber } from "./SheetCharts";
 import { copyInside, heldText, MARK } from "./guard";
 import { shiftFormula } from "./formulaRefs";
 
@@ -95,7 +97,6 @@ function workbookOf(id: string, sheet: Sheet) {
   });
   return { id, sheetOrder: sheet.tabs.map((_, i) => `s${i}`), sheets };
 }
-const columnName = (col: number) => { let s = "", n = col + 1; while (n) { s = String.fromCharCode(65 + ((n - 1) % 26)) + s; n = Math.floor((n - 1) / 26); } return s; };
 // the database hands back object keys in its own order: that is not a change
 const stable = (value: unknown) => JSON.stringify(value, (_, v) => (v && typeof v === "object" && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => a.localeCompare(b))) : v));
 const shape = (s: Sheet) => s.tabs.map((t) => `${t.title}\u0001${t.color ?? ""}\u0001${stable(t.look ?? {})}`).join("\u0000");
@@ -113,7 +114,11 @@ export default function SheetGrid({ fileId }: { fileId: string }) {
   const applying = useRef(false);               // the change under way is ours, not the person's
   const editing = useRef(false);
   const reshaping = useRef(false);             // a change to rows, columns or tabs is on its way
-  const tools = useRef<{ block: () => Block | null; filter: () => void } | null>(null);
+  const tools = useRef<{ block: () => Block | null; filter: () => void; goTo: (s: Spot) => void; totals: () => string } | null>(null);
+  const [spot, setSpot] = useState<Spot | null>(null);            // the selected cell
+  const [totals, setTotals] = useState("");
+  const [people, setPeople] = useState<{ name: string; tab: string; cell: string }[]>([]);
+  const [noted, setNoted] = useState<(Spot & { count: number })[]>([]);
   const showTab = useRef("");                  // the tab to be on once the grid is made again
   const view = useRef<View | null>(null);      // where the person was, and their filters
   const pending = useRef(0);                    // cells not saved yet
@@ -178,6 +183,32 @@ export default function SheetGrid({ fileId }: { fileId: string }) {
     const t = window.setInterval(() => { if (!document.hidden) load(true); }, REFRESH_MS);
     return () => window.clearInterval(t);
   }, [load]);
+
+  // where the selection is, and what it adds up to
+  useEffect(() => {
+    const t = window.setInterval(() => {
+      const b = tools.current?.block();
+      setSpot((was) => (!b ? null : was && was.tab === b.tab && was.row === b.row && was.col === b.col ? was : { tab: b.tab, row: b.row, col: b.col }));
+      setTotals(tools.current?.totals() ?? "");
+    }, 400);
+    return () => window.clearInterval(t);
+  }, []);
+
+  // who else is here; also notices others' changes sooner, without asking Google
+  const spotNow = useRef(spot);
+  spotNow.current = spot;
+  useEffect(() => {
+    const tick = () => {
+      if (document.hidden) return;
+      const at = spotNow.current;
+      api<{ rev: number; people: typeof people; comments: typeof noted }>(`/files/${fileId}/sheet/here`, { method: "POST", json: { tab: at?.tab ?? "", cell: at ? `${columnName(at.col)}${at.row + 1}` : "" } })
+        .then((r) => { setPeople(r.people); setNoted(r.comments); if (latest.current && r.rev > latest.current.rev) load(false); })
+        .catch(() => undefined);
+    };
+    tick();
+    const t = window.setInterval(tick, 5000);
+    return () => window.clearInterval(t);
+  }, [fileId, load]);
 
   const count = useCallback(() => {
     pending.current = [...unsent.current.values()].reduce((n, m) => n + m.size, 0);
@@ -360,6 +391,32 @@ export default function SheetGrid({ fileId }: { fileId: string }) {
         if (!b) return null;
         const t = latest.current!.tabs[b.tab];
         return { tab: t.title, row: b.row, col: b.col, height: b.height, width: b.width, rows: t.rows.length, used: Math.max(0, ...t.rows.map((r) => r.length)), look: t.look, style: looksOf(t).get(`${b.row}:${b.col}`) };
+      },
+      goTo: (s) => {
+        const i = latest.current!.tabs.findIndex((t) => t.title === s.tab);
+        if (i < 0) return;
+        const book = fx.getActiveWorkbook();
+        book.setActiveSheet(`s${i}`);
+        const ws = book.getActiveSheet();
+        ws.setActiveRange(ws.getRange(s.row, s.col));
+        ws.scrollToCell?.(s.row, s.col);
+        host.current?.scrollIntoView({ block: "nearest" });
+      },
+      totals: () => {
+        const b = activeBlock();
+        if (!b || (b.height === 1 && b.width === 1)) return "";
+        const rows = latest.current!.tabs[b.tab].rows, hidden = hiddenRows(b.tab);
+        let filled = 0, numbers = 0, sum = 0;
+        for (let r = b.row; r < Math.min(b.row + b.height, rows.length); r++) {
+          if (hidden.has(r)) continue;
+          for (let c = b.col; c < Math.min(b.col + b.width, rows[r].length); c++) {
+            if (!rows[r][c]) continue;
+            filled++;
+            const n = toNumber(rows[r][c]);
+            if (n !== null) { numbers++; sum += n; }
+          }
+        }
+        return !filled ? "" : `Count: ${filled}` + (numbers ? ` · Sum: ${show(sum)} · Average: ${show(sum / numbers)}` : "");
       },
       filter: () => {
         const ws = fx.getActiveWorkbook().getActiveSheet();
@@ -563,11 +620,19 @@ export default function SheetGrid({ fileId }: { fileId: string }) {
       </div>
       {sheet.error && <div className="pad" style={{ paddingTop: 0 }}><div className="error" role="alert">The copy could not be refreshed, so it may be out of date. {sheet.error}</div></div>}
       {sheet.can_edit && <SheetTools canChange={sheet.can_restructure} block={() => tools.current?.block() ?? null} filter={() => tools.current?.filter()} apply={(change) => reshape(change)} />}
+      {people.length > 0 && <div className="sheet-people" aria-label="Also here">Also here: {people.map((p, i) => <span key={i} className="person">{p.name}{p.cell ? ` · ${p.tab} ${p.cell}` : ""}</span>)}</div>}
       <div className="univer-wrap">
         {/* floats over the grid, so the cells do not move under the pointer when it appears */}
         {notice && <div className="banner univer-notice" role="alert"><span>{notice}</span><button type="button" className="btn sm" onClick={() => setNotice("")}>OK</button></div>}
         <div ref={host} className="univer-host" />
       </div>
+      <div className="sheet-status" aria-live="polite">
+        <span>{(() => { const n = spot && noted.find((c) => c.tab === spot.tab && c.row === spot.row && c.col === spot.col); return n ? `${columnName(n.col)}${n.row + 1} has ${n.count} comment${n.count > 1 ? "s" : ""}` : ""; })()}</span>
+        <span>{totals}</span>
+      </div>
+      <SheetPanel fileId={fileId} tabs={sheet.tabs} rev={sheet.rev} spot={spot} openComments={noted.reduce((n, c) => n + c.count, 0)}
+        canEdit={sheet.can_edit} canRestore={sheet.can_restructure} goTo={(s) => tools.current?.goTo(s)}
+        busy={() => pending.current > 0 || reshaping.current} restored={(s) => take(s as Sheet)} />
     </div>
   );
 }
