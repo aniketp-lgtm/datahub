@@ -109,6 +109,23 @@ class SavedView(Base):
     shared: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
 
 
+class RecordComment(Base):
+    """A comment on a person or company of the master sheet, kept against who they are (see identity.py)."""
+    __tablename__ = "record_comments"
+    id: Mapped[uuid.UUID] = pk()
+    project_id: Mapped[uuid.UUID] = fk("projects.id", ondelete="CASCADE", index=True)
+    kind: Mapped[str] = mapped_column(String(10))          # "person" or "company"
+    strong = mapped_column(JSONB, nullable=False)           # digests of what the record is known by
+    weak = mapped_column(JSONB, nullable=False)
+    label: Mapped[str] = mapped_column(String(200))
+    text: Mapped[str] = mapped_column(Text)
+    user_id: Mapped[uuid.UUID] = fk("users.id")
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    resolved_by: Mapped[uuid.UUID | None] = fk("users.id", nullable=True)
+    user: Mapped["User"] = relationship(foreign_keys=[user_id])
+
+
 class ProjectAccess(Base):
     __tablename__ = "project_access"
     user_id: Mapped[uuid.UUID] = fk("users.id", primary_key=True, ondelete="CASCADE")

@@ -4,7 +4,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api } from "./api";
 import type { useSelection } from "./Selection";
 
-export type Row = { row: number; cells: string[]; hits: number[]; said?: string; paint?: Record<string, string> };
+export type Row = { row: number; cells: string[]; hits: number[]; said?: string; paint?: Record<string, string>; notes?: number; ref?: { s: string[]; w: string[] } };
 export type Head = { v: string; n: number; start: number; closed: boolean };     // a group, before the row it starts at
 export type GridCol = { i: number; name: string; group: string };
 export type Layout = {
@@ -36,8 +36,8 @@ export function useLayout(key: string): [Layout, (change: Partial<Layout>) => vo
 }
 
 /** The rows of a search, fetched a block at a time. The earlier result stays on screen until the new one arrives. */
-export function useRows(url: string, query: string, onError: (m: string) => void) {
-  const key = `${url}\n${query}`;
+export function useRows(url: string, query: string, onError: (m: string) => void, version = "") {
+  const key = `${url}\n${query}\n${version}`;
   const [data, setData] = useState<{ key: string; total: number; chunks: Map<number, Row[]>; groups?: Head[] }>({ key: "", total: 0, chunks: new Map() });
   const asked = useRef(new Set<string>());
   const wanted = useRef(key);
@@ -96,6 +96,8 @@ type Props = {
   onMove: (moving: number[], before: number | null) => void;
   onKey: (e: React.KeyboardEvent, page: number) => void;
   onGroup: (value: string) => void;                // open or close a group
+  top: React.MutableRefObject<number>;             // told which row is at the top
+  jump: { pos: number; n: number } | null;         // bring this row to the top
 };
 
 export default function Grid(p: Props) {
@@ -136,6 +138,12 @@ export default function Grid(p: Props) {
   const first = Math.max(frozenRows, at(view.top) - OVER);
   const last = Math.min(rows.total - 1, at(view.top + view.height) + OVER);
   useEffect(() => { if (rows.total) rows.ensure(first, Math.max(first, last)); });
+
+  p.top.current = at(view.top);
+  useLayoutEffect(() => {
+    const el = box.current;
+    if (el && p.jump) { el.scrollTop = Math.max(0, offset(p.jump.pos)); setView((v) => ({ ...v, top: el.scrollTop })); }
+  }, [p.jump?.n]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // keep the active cell on screen while moving with the keyboard
   const active = sel.active;
@@ -182,6 +190,7 @@ export default function Grid(p: Props) {
           onMouseEnter={() => sel.drag({ r: pos, c: 0 })}
           onContextMenu={(e) => { if (!wide) return; e.preventDefault(); if (!sel.hasRow(pos)) sel.start("row", { r: pos, c: 0 }, none); sel.stop(); p.onMenu(e.clientX, e.clientY); }}>
           {r ? p.number(pos, r) : pos + 1}
+          {!!r?.notes && <span className="vnote" title={`${r.notes} open ${r.notes === 1 ? "comment" : "comments"}`} aria-label="Has comments" />}
           <span className="vsize row" title="Drag to change the height" onPointerDown={(e) => stretch(e, h / z, (s) => setTall((m) => new Map(m).set(pos, Math.round(s * z))), "clientY", 24)} />
         </th>
         {cols.map((c, n) => (

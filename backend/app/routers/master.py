@@ -15,6 +15,7 @@ from ..db import get_db
 from ..models import AuditLog, File, MasterOverride, MasterSheet, Project, User, now
 from ..rows import norm
 from ..security import current_user, require_admin
+from .notes import stamp, tagger
 from .records import ChartIn, FindIn, SearchIn, SelectIn, SummaryIn, ValuesIn, selected
 
 router = APIRouter(prefix="/api", tags=["master sheet"])
@@ -131,7 +132,7 @@ def describe(project_id: uuid.UUID, view: str = Query(default="people", max_leng
            "can_rebuild": perm.level(db, user, project) >= perm.PROJECT_MANAGER, "is_admin": user.system_role == "admin"}
     if m is not None:
         e = lib.entry(m, view)
-        out.update(file={"id": project.id, "name": f"Master sheet · {project.name}"}, columns=records.typed_columns(records.visible(e, reveal)),
+        out.update(stamp=stamp(m, False), file={"id": project.id, "name": f"Master sheet · {project.name}"}, columns=records.typed_columns(records.visible(e, reveal)),
                    total=len(e["sheet"].rows), view=e["tab"].lower() if e["tab"] in lib.VIEWS.values() else "people")
     return out
 
@@ -146,7 +147,7 @@ def search(project_id: uuid.UUID, body: SearchIn, view: str = Query(default="peo
     reveal = perm.can_upload(db, user, project)
     return records.search(_table(m, view, reveal, body), body.q, [x.model_dump() for x in body.filters],
                           body.sort.model_dump() if body.sort else None, body.offset, body.limit,
-                          reveal, [x.model_dump() for x in body.sorts], body.extra())
+                          reveal, [x.model_dump() for x in body.sorts], body.extra(), tagger(db, [project], m, view))
 
 
 @router.post("/projects/{project_id}/master/values")
@@ -343,7 +344,7 @@ def describe_combined(projects: str = Query(max_length=8000), view: str = Query(
            "is_admin": user.system_role == "admin"}
     if m is not None:
         e = lib.entry(m, view)
-        out.update(file={"id": m.project_id, "name": f"Master sheet · {name}"}, columns=records.typed_columns(records.visible(e, reveal)),
+        out.update(stamp=stamp(m, True), file={"id": m.project_id, "name": f"Master sheet · {name}"}, columns=records.typed_columns(records.visible(e, reveal)),
                    total=len(e["sheet"].rows), view=e["tab"].lower() if e["tab"] in lib.VIEWS.values() else "people")
         seen = db.scalar(select(func.count()).select_from(AuditLog).where(
             AuditLog.user_id == user.id, AuditLog.action == "Combined master sheet opened",
@@ -361,12 +362,12 @@ def _names(ps: list[Project]) -> str:
 @router.post("/master/combined/search")
 def search_combined(body: SearchIn, projects: str = Query(max_length=8000), view: str = Query(default="people", max_length=20),
                     user: User = Depends(current_user), db: Session = Depends(get_db)):
-    _, m, _, _, reveal = _combined(db, user, projects)
+    ps, m, _, _, reveal = _combined(db, user, projects)
     if m is None:
         return {"total": 0, "rows": []}
     return records.search(_table(m, view, reveal, body), body.q, [x.model_dump() for x in body.filters],
                           body.sort.model_dump() if body.sort else None, body.offset, body.limit, reveal,
-                          [x.model_dump() for x in body.sorts], body.extra())
+                          [x.model_dump() for x in body.sorts], body.extra(), tagger(db, ps, m, view))
 
 
 @router.post("/master/combined/values")

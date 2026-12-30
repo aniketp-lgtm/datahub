@@ -752,3 +752,6 @@ table.topvalues th,table.topvalues td{padding:5px 10px}
 .insights .seg{flex:0 0 auto;margin-right:auto}
 select[aria-label="Group by"]{width:auto;max-width:200px}
 .insights label{gap:4px}
+table.vgrid .vnote{position:absolute;top:0;right:0;border-style:solid;border-width:0 9px 9px 0;border-color:transparent var(--accent) transparent transparent}
+.viewers{margin-right:auto;margin-left:12px}
+.vside textarea{width:100%;resize:vertical}

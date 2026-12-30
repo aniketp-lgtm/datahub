@@ -137,7 +137,7 @@ export default function MasterSheets() {
         </div>
       )}
 
-      {(pid || many) && <RecordsPanel key={`${pid || many}-${key}-${m?.built_at ?? ""}-${view}`} projectId={pid} projects={many} mode="master" view={view} onLoaded={setInfo} />}
+      {(pid || many) && <RecordsPanel key={`${pid || many}-${view}`} refresh={key} projectId={pid} projects={many} mode="master" view={view} onLoaded={setInfo} />}
     </div>
   );
 }

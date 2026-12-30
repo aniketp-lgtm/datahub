@@ -1,3 +1,4 @@
+import uuid
 import io
 
 from openpyxl import load_workbook
@@ -617,3 +618,115 @@ def test_grouping_highlighting_summary_and_chart_data(w):
     assert w.emp2.post(f"{base}/chart", json={"cols": [i("Email")]}).json() == {"rows": []}
     for path, sent in (("summary", {"col": 0}), ("chart", {"cols": [0]})):
         assert w.outsider.post(f"{base}/{path}", json=sent).status_code == 404
+
+
+def _rows(w, client, name, view_name="people"):
+    base = f"/api/projects/{w.p1}/master"
+    d = client.get(f"{base}?view={view_name}").json()
+    cols = {c["name"]: c["i"] for c in d["columns"]}
+    found = client.post(f"{base}/search?view={view_name}", json={}).json()["rows"]
+    return d["stamp"], next(r for r in found if r["cells"][cols[name[0]]] == name[1]), cols
+
+
+def test_comments_stay_with_the_person_across_rebuilds_and_views(w):
+    load(w)
+    build(w)
+    at = f"?projects={w.p1}"
+    stamp, row, _ = _rows(w, w.pm, ("Name", "Vikram Shah"))
+    assert "notes" not in row
+    text = "Call them on 9876543210 or vikram@shahmetals.com"
+    sent = {"row": row["row"], "built": stamp, "text": text}
+    assert w.pm.post("/api/record-comments" + at, json=sent).status_code == 201
+    assert w.pm.post("/api/record-comments" + at, json={**sent, "built": "old"}).status_code == 409
+    assert w.outsider.post("/api/record-comments" + at, json=sent).status_code == 404
+
+    # a rebuild over more rows gives out new IDs and positions: the comment goes with the person
+    first = [["Name", "Company", "Email"], ["Zed Early", "Alpha Co", "zed@alpha.com"]]
+    w.upload(w.pm, name="000_more.xlsx", content=_workbook([("Prospects", first)]))
+    build(w)
+    stamp2, row2, _ = _rows(w, w.pm, ("Name", "Vikram Shah"))
+    assert stamp2 != stamp and row2["notes"] == 1
+    assert "notes" not in _rows(w, w.pm, ("Name", "Zed Early"))[1]
+
+    def listed(client, row, stamp, view_name="people", projects=at):
+        r = client.get("/api/record-comments", params={"projects": projects[10:], "view": view_name, "row": row["row"], "built": stamp})
+        return r.json()["comments"] if r.status_code == 200 else r.status_code
+
+    mine = listed(w.pm, row2, stamp2)
+    assert [c["text"] for c in mine] == [text] and mine[0]["can_resolve"]
+    hidden = listed(w.emp2, row2, stamp2)
+    assert "9876543210" not in str(hidden) and "vikram@" not in str(hidden) and not hidden[0]["can_resolve"]
+    assert w.emp2.post(f"/api/record-comments/{mine[0]['id']}/resolve{at}").status_code == 403
+    assert w.outsider.post(f"/api/record-comments/{mine[0]['id']}/resolve{at}").status_code == 404
+    # the message sent to the same person shows it too
+    _, message, _ = _rows(w, w.pm, ("Person", "Vikram Shah"), "messages")
+    assert message["notes"] == 1 and len(listed(w.pm, message, stamp2, "messages")) == 1
+    assert w.pm.post(f"/api/record-comments/{mine[0]['id']}/resolve{at}").status_code == 200
+    assert "notes" not in _rows(w, w.pm, ("Name", "Vikram Shah"))[1]
+    assert listed(w.pm, row2, stamp2)[0]["resolved"]
+    actions = [a["action"] for a in w.admin.get("/api/audit").json()["items"]]
+    assert "Record comment added" in actions and "Record comment resolved" in actions
+
+
+def test_a_comment_is_found_in_a_combined_view_and_on_companies(w):
+    load(w)
+    build(w)
+    other = [["Name", "Company", "Email"], ["Vikram Shah", "Shah Metals Ltd", "vikram@shahmetals.com"]]
+    w.upload(w.admin, project=w.p2, name="other.xlsx", content=_workbook([("Prospects", other)]))
+    w.admin.post(f"/api/projects/{w.p2}/master/rebuild")
+    stamp, row, _ = _rows(w, w.pm, ("Name", "Vikram Shah"))
+    assert w.pm.post(f"/api/record-comments?projects={w.p1}", json={"row": row["row"], "built": stamp, "text": "from one"}).status_code == 201
+    both = f"projects={w.p1},{w.p2}"
+    d = w.admin.get(f"/api/master/combined?{both}").json()
+    cols = {c["name"]: c["i"] for c in d["columns"]}
+    found = w.admin.post(f"/api/master/combined/search?{both}", json={}).json()["rows"]
+    merged = next(r for r in found if r["cells"][cols["Name"]] == "Vikram Shah")
+    assert merged["notes"] == 1
+    got = w.admin.get("/api/record-comments", params={"projects": both[9:], "row": merged["row"], "built": d["stamp"]}).json()
+    assert [c["text"] for c in got["comments"]] == ["from one"] and len(got["projects"]) == 2
+    stamp_c, company, _ = _rows(w, w.pm, ("Company", "Shah Metals Ltd"), "companies")
+    assert "notes" not in company       # a note on a person is not one on their company
+    assert w.pm.post(f"/api/record-comments?projects={w.p1}&view=companies", json={"row": company["row"], "built": stamp_c, "text": "firm"}).status_code == 201
+    assert _rows(w, w.pm, ("Company", "Shah Metals Ltd"), "companies")[1]["notes"] == 1
+
+
+def test_who_has_it_open_and_where_a_record_moved(w):
+    load(w)
+    build(w)
+    here = f"/api/master-here?projects={w.p1}"
+    first = w.pm.post(here).json()
+    assert first["people"] == [] and first["stamp"]
+    assert len(w.emp.post(here).json()["people"]) == 1 and len(w.pm.post(here).json()["people"]) == 1
+    assert w.outsider.post(here).status_code == 404
+    _, row, cols = _rows(w, w.pm, ("Name", "Vikram Shah"))
+    locate = f"/api/master-locate?projects={w.p1}"
+    body = {"ref": row["ref"], "sorts": [{"col": cols["Name"], "dir": "desc"}]}
+    assert w.pm.post(locate, json=body).json() == {"pos": 0}
+    assert w.pm.post(locate, json={**body, "q": "asha"}).json() == {"pos": -1}
+    assert "shahmetals" not in str(row["ref"])
+    w.upload(w.pm, name="000_more.xlsx", content=_workbook([("Prospects", [["Name", "Company"], ["Zed Zee", "Zeta"]])]))
+    build(w)
+    assert w.pm.post(here).json()["stamp"] != first["stamp"]
+    assert w.pm.post(locate, json=body).json() == {"pos": 1}
+
+
+def test_the_same_person_is_still_known_when_a_name_appears():
+    from app.identity import same
+    nameless, named, other = {"s": ["em-x|"], "w": []}, {"s": ["em-x|asha"], "w": ["nc-asha", "em-x|"]}, {"s": ["em-x|vik"], "w": ["nc-vik", "em-x|"]}
+    assert same(nameless, named) and same(named, nameless) and not same(named, other)
+
+
+def test_an_automatic_rebuild_lets_go_of_its_lock(w):
+    """It did not, when the pool handed the build's session another connection: later rebuilds were silently skipped."""
+    from sqlalchemy import text
+
+    from app import master as lib
+    from app.db import engine
+    load(w)
+    idle = [engine.connect() for _ in range(3)]
+    for c in idle:
+        c.close()
+    for _ in range(3):
+        lib._run(uuid.UUID(str(w.p1)))
+        with engine.connect() as c:
+            assert c.execute(text("select count(*) from pg_locks where locktype = 'advisory'")).scalar() == 0

@@ -741,20 +741,24 @@ def request(project_id, soft: bool = False) -> None:
 
 
 def _run(project_id) -> None:
-    from .db import SessionLocal
+    from .db import SessionLocal, engine
     with _lock:
         _pending.discard(project_id)
         _last[project_id] = time.monotonic()
+    key = {"k": f"master:{project_id}"}
     try:
-        with SessionLocal() as db:
-            got = db.execute(text("select pg_try_advisory_lock(hashtext(:k))"), {"k": f"master:{project_id}"}).scalar()
-            if not got:
+        # The lock belongs to a database connection, so it is taken and released on one kept just for it: the build
+        # commits, and a session may go on with a different connection, which would leave the lock held for good.
+        with engine.connect() as held:
+            if not held.execute(text("select pg_try_advisory_lock(hashtext(:k))"), key).scalar():
                 return
             try:
-                build(db, project_id)
+                with SessionLocal() as db:
+                    build(db, project_id)
+                    db.commit()
             finally:
-                db.execute(text("select pg_advisory_unlock(hashtext(:k))"), {"k": f"master:{project_id}"})
-                db.commit()
+                held.execute(text("select pg_advisory_unlock(hashtext(:k))"), key)
+                held.commit()
     except Exception:
         log.exception("building the master sheet failed for %s", project_id)
 

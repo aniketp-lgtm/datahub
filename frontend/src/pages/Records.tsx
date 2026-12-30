@@ -3,6 +3,8 @@ import { Link, useParams } from "react-router-dom";
 import { api } from "../api";
 import { Status, useApp, useLoad } from "../ctx";
 import ColumnMenu from "../ColumnMenu";
+import Comments from "../Comments";
+import useHere from "../useHere";
 import SavedViews, { View, ViewState } from "../SavedViews";
 import { ColType, describe, describeGroups, Filter, Group, Highlight, Sort } from "../filters";
 import HighlightRules from "../HighlightRules";
@@ -16,7 +18,7 @@ import Grid, { fitWidth, GridCol, MAX_TOP, PLAIN, Row, useLayout, useRows } from
 type Col = { i: number; name: string; group: string; kind: "text" | "choice" | "number" | "date"; type?: ColType; filled: number; sensitive: boolean; activity?: boolean; values?: string[]; min?: number | string; max?: number | string };
 export type Info = {
   project: { id: string; name: string }; can_reveal: boolean; sources: { id: string; name: string; note: string }[];
-  file: { id: string; name: string } | null; tab: string; others: string[]; activity: { tab: string; rows: number; linked: number; note: string }[]; columns: Col[]; total: number; problems: string[]; master?: any; can_rebuild?: boolean;
+  file: { id: string; name: string } | null; stamp?: string; tab: string; others: string[]; activity: { tab: string; rows: number; linked: number; note: string }[]; columns: Col[]; total: number; problems: string[]; master?: any; can_rebuild?: boolean;
 };
 const WIDE = window.matchMedia("(min-width:701px)");  // selecting is for computers; on a phone a tap opens the record
 const ZOOMS = [0.75, 0.9, 1, 1.1, 1.25, 1.5];
@@ -44,7 +46,7 @@ export default function Records() {
 export type MasterView = "people" | "companies" | "firmographics" | "messages";
 
 /** The searchable table. `mode` "master" shows the project's master sheet (merged, view-only) instead of one of its spreadsheets. */
-export function RecordsPanel({ projectId, projects = "", mode, view = "people", onLoaded }: { projectId: string; projects?: string; mode: "records" | "master"; view?: MasterView; onLoaded?: (d: Info) => void }) {
+export function RecordsPanel({ projectId, projects = "", mode, view = "people", refresh = 0, onLoaded }: { projectId: string; projects?: string; mode: "records" | "master"; view?: MasterView; refresh?: number; onLoaded?: (d: Info) => void }) {
   const { toast, me } = useApp();
   const master = mode === "master";
   const base = projects ? "/master/combined" : `/projects/${projectId}/${master ? "master" : "records"}`;
@@ -87,7 +89,11 @@ export function RecordsPanel({ projectId, projects = "", mode, view = "people", 
     messages: master && sent.messages, sorts, filters, groups, groups_join: groupsJoin, group_by: groupBy, collapsed }) : "";
   // highlight rules colour the rows without changing which are listed, so they do not clear the selection
   const painted = query && highlights.length ? JSON.stringify({ ...JSON.parse(query), highlights }) : query;
-  const rows = useRows(`${base}/search${vq ? `?${vq}` : ""}`, painted, toast);
+  // the master sheet as last seen: when it is rebuilt or commented on, the rows are asked for again in place
+  const here = useHere(master ? projects || projectId : "", refresh);
+  const [seen, setSeen] = useState({ comments: "", mine: 0 });
+  const [applied, setApplied] = useState(0);
+  const rows = useRows(`${base}/search${vq ? `?${vq}` : ""}`, painted, toast, `${d?.stamp ?? ""}|${seen.comments}|${seen.mine}`);
 
   // saved views and the person's own highlight rules, kept by DataHub
   const tableProjects = projects || d?.project.id || "";
@@ -100,7 +106,7 @@ export function RecordsPanel({ projectId, projects = "", mode, view = "people", 
   useEffect(() => {
     if (openPos === null) { setShown(null); return; }
     const r = rows.get(openPos);
-    if (r) setShown((was) => (was?.row === r.row ? was : r)); else rows.ensure(openPos, openPos);
+    if (r) setShown(r); else rows.ensure(openPos, openPos);
   });
   useEffect(() => { if (info.data && onLoaded) onLoaded(info.data); }, [info.data]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
@@ -115,7 +121,7 @@ export function RecordsPanel({ projectId, projects = "", mode, view = "people", 
     }
     api<Thread>(`${base}/messages?prospect=${encodeURIComponent(id)}${which}`).then((t) => live && setThread(t)).catch(() => {});
     return () => { live = false; };
-  }, [shown?.row, base]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [shown?.row, base, d?.stamp]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const [wide, setWide] = useState(WIDE.matches);
   useEffect(() => { const f = () => setWide(WIDE.matches); WIDE.addEventListener("change", f); return () => WIDE.removeEventListener("change", f); }, []);
@@ -142,6 +148,46 @@ export function RecordsPanel({ projectId, projects = "", mode, view = "people", 
     ownLoaded.current = key;
     setHighlights((saved.data.own.highlights ?? []).flatMap((h: any) => { const c = d.columns.find((x) => x.name === h.col); return c ? [{ ...h, col: c.i }] : []; }));
   }, [saved.data, d?.columns]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const top = useRef(0);
+  const [jump, setJump] = useState<{ pos: number; n: number } | null>(null);
+  const [rebuilt, setRebuilt] = useState("");
+  const kept = useRef<{ from: string; state: ViewState; ref?: Row["ref"]; gap: number; open: boolean; col: number | null; applied: number } | null>(null);
+  useEffect(() => { if (refresh) info.reload(); }, [refresh]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (!here) return;
+    if (here.stamp && d?.stamp && here.stamp !== d.stamp && d.columns.length && !kept.current) {
+      const pos = openPos ?? sel.active?.r ?? top.current;
+      const r = rows.get(pos);
+      // remember the place by column names and by who the record is: positions and numbers may all change
+      kept.current = { from: d.stamp, state: state(), ref: r?.ref, gap: Math.max(0, pos - top.current), open: openPos !== null, col: sel.active?.c ?? null, applied: 0 };
+      info.reload();
+    }
+    setSeen((s) => (s.comments === here.comments ? s : { ...s, comments: here.comments }));
+  }, [here]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {   // the new sheet is described: put the view back on its columns
+    const p = kept.current;
+    if (!p || p.applied || !d?.stamp || d.stamp === p.from) return;
+    p.applied = applied + 1;
+    setApplied(p.applied);    // the record is looked for in a later pass, once the view is on the new columns
+    openView(p.state);
+    setOpenPos(null);
+    setShown(null);
+  }, [d]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {   // and, once the rows are in, find the record again
+    const p = kept.current;
+    if (!p || p.applied !== applied || !applied || !rows.ready || rows.busy || sent.q !== p.state.q) return;
+    kept.current = null;
+    const done = (found: boolean) => setRebuilt(found ? "The master sheet was rebuilt. Your search, filters and place were kept."
+      : "The master sheet was rebuilt. Your search and filters were kept; the record you were on is no longer listed.");
+    if (!p.ref) { done(true); return; }
+    api<{ pos: number }>(`/master-locate?projects=${projects || projectId}&view=${view}`, { method: "POST", json: { ...JSON.parse(query), ref: p.ref } }).then(({ pos }) => {
+      done(pos >= 0);
+      if (pos < 0) return;
+      setJump((j) => ({ pos: Math.max(0, pos - p.gap), n: (j?.n ?? 0) + 1 }));
+      setTimeout(() => { if (p.col !== null && wide) sel.goto({ r: pos, c: p.col }); if (p.open) setOpenPos(pos); }, 300);
+    }).catch(() => done(true));
+  });
 
   if (!d) return info.error ? <div className="card empty">{/not found/i.test(info.error) ? "This project was not found, or you do not have access to it." : info.error} <Link to="/">Back to projects</Link></div> : <Status error="" loading />;
   const cols = d.columns;
@@ -433,9 +479,11 @@ export function RecordsPanel({ projectId, projects = "", mode, view = "people", 
             {!d.can_reveal && cols.some((c) => c.sensitive) && <div className="small">Emails and phone numbers are shown partly hidden for people who can only view this project, and are not searched.</div>}
           </div>
 
+          {rebuilt && <div className="banner row between" role="status"><span>{rebuilt}</span><button type="button" className="linkish" onClick={() => setRebuilt("")}>Dismiss</button></div>}
           <div className={`card sheetview${full ? " full" : ""}`}>
             <div className="row between vtools">
               <strong>{filters.length > 0 || groups.length > 0 || sent.q || sent.exclude ? `${total.toLocaleString()} of ${d.total.toLocaleString()} records` : `${total.toLocaleString()} ${total === 1 ? "record" : "records"}`}{rows.busy && <span className="small"> · loading…</span>}</strong>
+              {!!here?.people.length && <span className="small viewers" title={here.people.join(", ")}>Also viewing: {here.people.slice(0, 3).join(", ")}{here.people.length > 3 && ` +${here.people.length - 3}`}</span>}
               <div className="row" style={{ flexWrap: "wrap", gap: 6 }}>
                 {hiddenCount > 0 && <button type="button" className="btn sm" onClick={showAll}>Show {hiddenCount} hidden {hiddenCount === 1 ? "column" : "columns"}</button>}
                 <div className="seg" role="group" aria-label="Row spacing">
@@ -480,7 +528,7 @@ export function RecordsPanel({ projectId, projects = "", mode, view = "people", 
                 number={(pos, r) => (master ? pos + 1 : r.row)} head={head} cell={cell}
                 sorted={(i) => { const by = sorts.find((x) => x.col === i); return by ? (by.dir === "asc" ? "ascending" : "descending") : "none"; }}
                 onOpen={openRecord} onMenu={(x, y) => setCtx({ x, y })} onMove={move} onKey={onKey}
-                onGroup={(v) => setCollapsed((c) => (c.includes(v) ? c.filter((x) => x !== v) : [...c, v]))} />
+                top={top} jump={jump} onGroup={(v) => setCollapsed((c) => (c.includes(v) ? c.filter((x) => x !== v) : [...c, v]))} />
               {openPos !== null && (
                 <aside className="vside" aria-label="Record" onKeyDown={(e) => e.key === "Escape" && setOpenPos(null)}>
                   <div className="row between" style={{ gap: 8 }}>
@@ -496,6 +544,8 @@ export function RecordsPanel({ projectId, projects = "", mode, view = "people", 
                     <table className="vfields"><tbody>
                       {cols.filter((c) => shown.cells[c.i] && !(view === "messages" && ["Stage", "Date", "Status", "Message", "Reply"].includes(c.name))).map((c) => <tr key={c.i}><th scope="row">{c.name}{c.group && <div className="small">{c.group}</div>}</th><td><Hl text={shown.cells[c.i]} words={wordsFor(c.i)} /></td></tr>)}
                     </tbody></table>
+                    {master && d.stamp && <Comments projects={projects || projectId} view={view} row={shown.row} built={d.stamp} version={here?.comments ?? ""}
+                      onChange={() => setSeen((s) => ({ ...s, mine: s.mine + 1 }))} />}
                     {master && people && (
                       <div className="stack" style={{ gap: 6 }}>
                         <strong>{people.length} {people.length === 1 ? "person" : "people"} at this company</strong>

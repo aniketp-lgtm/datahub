@@ -727,6 +727,17 @@ def chart_rows(entry: dict, q: str, filters: list[dict], cols: list[int], reveal
     return {"rows": [[_text(entry, x, by_index[i]) for i in cols] + ["1"] for x in keep]}
 
 
+def locate(entry: dict, q: str, filters: list[dict], sorts: list[dict], reveal: bool, extra: dict | None, wanted) -> int:
+    """The position, as shown, of the first row `wanted` says yes to. -1 when none is listed."""
+    if entry["sheet"] is None:
+        return -1
+    entry = visible(entry, reveal)
+    usable = [c for c in entry["columns"] if reveal or not c["sensitive"]]
+    keep, _ = _kept(entry, q, filters, usable, extra)
+    keep, _ = _arranged(entry, keep, usable, sorts, extra)
+    return next((pos for pos, idx in enumerate(keep) if wanted(idx)), -1)
+
+
 FIND_LIMIT = 5000
 
 
@@ -884,7 +895,8 @@ def values(entry: dict, q: str, filters: list[dict], col: int, find: str, reveal
 
 
 def search(entry: dict, q: str, filters: list[dict], sort: dict | None, offset: int, limit: int, reveal: bool,
-           sorts: list[dict] | None = None, extra: dict | None = None) -> dict:
+           sorts: list[dict] | None = None, extra: dict | None = None,
+           tag=None) -> dict:
     entry = visible(entry, reveal)
     sheet: Sheet = entry["sheet"]
     cols = entry["columns"]
@@ -908,6 +920,8 @@ def search(entry: dict, q: str, filters: list[dict], sort: dict | None, offset: 
             out["said"] = said
         if painted := paint(x):
             out["paint"] = painted
+        if tag is not None:
+            out.update(tag(x))
         return out
 
     result = {"total": len(keep), "rows": [row(x) for x in page]}
