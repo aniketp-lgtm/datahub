@@ -61,7 +61,8 @@ COPY_ROWS, COPY_CELLS = 1000, 10000
 
 
 class BlockIn(BaseModel):
-    rows: list[int] = Field(default_factory=list, max_length=200)
+    rows: list[int] = Field(default_factory=list, max_length=200)     # row numbers, or:
+    span: list[int] = Field(default_factory=list, max_length=2)       # first and last position in the search result
     cols: list[int] = Field(default_factory=list, max_length=250)
 
 

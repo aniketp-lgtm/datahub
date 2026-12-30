@@ -6,16 +6,19 @@ import ColumnMenu from "../ColumnMenu";
 import SavedViews, { ViewState } from "../SavedViews";
 import { ColType, describe, Filter, Sort } from "../filters";
 import { Action, ContextMenu, copySelection, request, SelectionBar, useFigures, useSelection } from "../Selection";
+import Grid, { fitWidth, GridCol, MAX_TOP, PLAIN, Row, useLayout, useRows } from "../Grid";
 
 type Col = { i: number; name: string; group: string; kind: "text" | "choice" | "number" | "date"; type?: ColType; filled: number; sensitive: boolean; activity?: boolean; values?: string[]; min?: number | string; max?: number | string };
 export type Info = {
   project: { id: string; name: string }; can_reveal: boolean; sources: { id: string; name: string; note: string }[];
   file: { id: string; name: string } | null; tab: string; others: string[]; activity: { tab: string; rows: number; linked: number; note: string }[]; columns: Col[]; total: number; problems: string[]; master?: any; can_rebuild?: boolean;
 };
-type Row = { row: number; cells: string[]; hits: number[] };
-type Result = { total: number; rows: Row[] };
-const PAGE = 50;
 const WIDE = window.matchMedia("(min-width:701px)");  // selecting is for computers; on a phone a tap opens the record
+const ZOOMS = [0.75, 0.9, 1, 1.1, 1.25, 1.5];
+const SHORTCUTS: [string, string][] = [["Move", "Arrow keys, Page Up / Down, Home / End"], ["Jump to the edge", "Ctrl or ⌘ + arrows, Home, End"],
+  ["Extend the selection", "Shift + any of the above, or Shift + click"], ["Add to the selection", "Ctrl or ⌘ + click"], ["Select column / row", "Ctrl + Space / Shift + Space"],
+  ["Select everything", "Ctrl or ⌘ + A"], ["Copy inside DataHub", "Ctrl or ⌘ + C"], ["Open the record", "Enter"], ["Hide selected columns", "Ctrl or ⌘ + Alt + 0"],
+  ["Show all columns", "Ctrl or ⌘ + Shift + 0"], ["Full screen", "Ctrl or ⌘ + Shift + F"], ["Close, clear", "Esc"]];
 const escapeRe = (t: string) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /** Shows a cell with the searched words marked. */
@@ -36,7 +39,7 @@ export type MasterView = "people" | "companies" | "firmographics" | "messages";
 
 /** The searchable table. `mode` "master" shows the project's master sheet (merged, view-only) instead of one of its spreadsheets. */
 export function RecordsPanel({ projectId, projects = "", mode, view = "people", onLoaded }: { projectId: string; projects?: string; mode: "records" | "master"; view?: MasterView; onLoaded?: (d: Info) => void }) {
-  const { toast } = useApp();
+  const { toast, me } = useApp();
   const master = mode === "master";
   const base = projects ? "/master/combined" : `/projects/${projectId}/${master ? "master" : "records"}`;
   const which = projects ? `&projects=${projects}` : "";  // several projects in one master sheet
@@ -51,26 +54,22 @@ export function RecordsPanel({ projectId, projects = "", mode, view = "people", 
   const [filters, setFilters] = useState<Filter[]>([]);
   const [menu, setMenu] = useState<{ col: number; anchor: DOMRect | null } | null>(null);
   const [sorts, setSorts] = useState<Sort[]>([]);
-  const [frozen, setFrozen] = useState<number | null>(null);
-  const [page, setPage] = useState(0);
-  const [hidden, setHidden] = useState<Set<number> | null>(null);
-  const [res, setRes] = useState<Result | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [layout, change] = useLayout(`dh-grid:${me.id}:${mode}:${projects || projectId}:${master ? view : fileId}`);
+  const [openPos, setOpenPos] = useState<number | null>(null);   // the record in the side panel, by its place in the list
   const [shown, setShown] = useState<Row | null>(null);
-  const dlg = useRef<HTMLDialogElement>(null);
+  const [full, setFull] = useState(false);
+  const [keys, setKeys] = useState(false);
 
-  useEffect(() => { const t = setTimeout(() => { setSent(q); setPage(0); }, 250); return () => clearTimeout(t); }, [q]);
-  useEffect(() => { setFilters([]); setSorts([]); setFrozen(null); setMenu(null); setPage(0); setHidden(null); setQ(""); }, [d?.file?.id, view]);
-  const body = JSON.stringify({ file_id: master ? null : d?.file?.id ?? null, q: sent, sorts, offset: page * PAGE, limit: PAGE, filters });
+  useEffect(() => { const t = setTimeout(() => setSent(q), 250); return () => clearTimeout(t); }, [q]);
+  useEffect(() => { setFilters([]); setSorts([]); setMenu(null); setQ(""); setSent(""); }, [d?.file?.id, view]);
+  const query = d?.file ? JSON.stringify({ file_id: master ? null : d.file.id, q: sent, sorts, filters }) : "";
+  const rows = useRows(`${base}/search${vq ? `?${vq}` : ""}`, query, toast);
+  useEffect(() => { setOpenPos(null); }, [query]);
   useEffect(() => {
-    if (!d?.file) return;
-    let live = true;
-    setBusy(true);
-    api<Result>(`${base}/search${vq ? `?${vq}` : ""}`, { method: "POST", json: JSON.parse(body) })
-      .then((r) => live && setRes(r)).catch((e) => toast(e.message)).finally(() => live && setBusy(false));
-    return () => { live = false; };
-  }, [body, base, vq, d?.file?.id]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { if (shown) dlg.current?.showModal(); }, [shown]);
+    if (openPos === null) { setShown(null); return; }
+    const r = rows.get(openPos);
+    if (r) setShown((was) => (was?.row === r.row ? was : r)); else rows.ensure(openPos, openPos);
+  });
   useEffect(() => { if (info.data && onLoaded) onLoaded(info.data); }, [info.data]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     setThread(null);
@@ -84,7 +83,7 @@ export function RecordsPanel({ projectId, projects = "", mode, view = "people", 
     }
     api<Thread>(`${base}/messages?prospect=${encodeURIComponent(id)}${which}`).then((t) => live && setThread(t)).catch(() => {});
     return () => { live = false; };
-  }, [shown]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [shown?.row, base]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const [wide, setWide] = useState(WIDE.matches);
   useEffect(() => { const f = () => setWide(WIDE.matches); WIDE.addEventListener("change", f); return () => WIDE.removeEventListener("change", f); }, []);
@@ -92,16 +91,17 @@ export function RecordsPanel({ projectId, projects = "", mode, view = "people", 
   const shownIds = useRef<number[]>([]);   // the columns on screen, worked out below
   const [ids, setIds] = useState<number[]>([]);
   useEffect(() => { if (shownIds.current.join() !== ids.join()) setIds(shownIds.current); });
-  const pageRows = res?.rows ?? [];
-  const sel = useSelection(ids, pageRows.length, `${body}|${res?.rows[0]?.row ?? ""}`, `${base}|${vq}|${d?.file?.id ?? ""}|${ids.join()}`);
+  const sel = useSelection(ids, rows.total, query, `${base}|${vq}|${d?.file?.id ?? ""}|${ids.join()}`);
   const scope = { file_id: master ? null : d?.file?.id ?? null, q: sent, filters, sorts };
   const selectUrl = `${base}/select${vq ? `?${vq}` : ""}`;
-  const selected = wide && sel.any ? { ...scope, ...request(sel.picked, ids, pageRows.map((r) => r.row)) } : null;
+  const selected = wide && sel.any ? { ...scope, ...request(sel.picked, ids) } : null;
   const figures = useFigures(selectUrl, sel.dragging ? null : selected);
   const copy = () => {
     if (!selected) return;
     copySelection(selectUrl, selected).catch((e) => toast(e.message || "Could not copy"));
   };
+
+  useEffect(() => { if (openPos !== null && sel.active) setOpenPos(sel.active.r); }, [sel.active?.r]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!d) return info.error ? <div className="card empty">{/not found/i.test(info.error) ? "This project was not found, or you do not have access to it." : info.error} <Link to="/">Back to projects</Link></div> : <Status error="" loading />;
   const cols = d.columns;
@@ -114,10 +114,13 @@ export function RecordsPanel({ projectId, projects = "", mode, view = "people", 
       ? [...cols.filter((c) => c.name === "ID" || c.name === "From project"), ...pick("Firmographics", 4), ...cols.filter((c) => c.group === "Outreach")]
       : [...cols.filter((c) => c.name === "ID" || c.name === "From project"), ...pick("Person", 3), ...pick("Firmographics", 3), ...cols.filter((c) => ["Messages", "Replies", "Latest status", "Completeness %"].includes(c.name))]
     : cols.filter((c) => !c.activity && c.filled >= 0.3).slice(0, 8);
-  const chosen = hidden ? cols.filter((c) => !hidden.has(c.i)).slice(0, 200)
+  const chosen = layout.shown ? cols.filter((c) => layout.shown!.includes(c.name)).slice(0, 200)
     : [...firstColumns, ...cols.filter((c) => (filtered.has(c.i) || sorts.some((x) => x.col === c.i)) && !firstColumns.includes(c))];  // a column you filter or sort on is shown, to see why a row matched
-  const pinned = cols.find((c) => c.i === frozen);
-  const visible = pinned ? [pinned, ...chosen.filter((c) => c.i !== pinned.i)] : chosen;
+  const place = (c: Col) => { const n = layout.order.indexOf(c.name); return n < 0 ? layout.order.length : n; };
+  const ordered = layout.order.length ? [...chosen].sort((a, b) => place(a) - place(b)) : chosen;
+  const closed = new Set(layout.groups.filter((g) => !g.open).flatMap((g) => g.cols));
+  const open = ordered.filter((c) => !closed.has(c.name));
+  const visible = [...open.filter((c) => layout.pins.includes(c.name)), ...open.filter((c) => !layout.pins.includes(c.name))];
   shownIds.current = visible.map((c) => c.i);
   const byIndex = (i: number) => cols.find((c) => c.i === i)!;
   const typeOf = (c: Col): ColType => c.type ?? (c.kind === "number" || c.kind === "date" ? c.kind : "text");
@@ -127,22 +130,35 @@ export function RecordsPanel({ projectId, projects = "", mode, view = "people", 
     const extra = f?.op === "cond" ? f.conds.filter((c) => c.op === "contains" && typeOf(byIndex(i)) === "text").map((c) => c.a.trim()).filter(Boolean) : [];
     return extra.length ? [...words, ...extra] : words;
   };
-  const apply = (col: number, f: Filter | null) => { setFilters((all) => [...all.filter((x) => x.col !== col), ...(f ? [f] : [])]); setPage(0); };
+  const apply = (col: number, f: Filter | null) => setFilters((all) => [...all.filter((x) => x.col !== col), ...(f ? [f] : [])]);
   const sortColumn = (col: number, dir: "asc" | "desc" | null, add: boolean) => {
     setSorts((all) => {
       const next = dir ? { col, dir } : null;
       if (!add) return next ? [next] : all.filter((x) => x.col !== col);
       return [...all.filter((x) => x.col !== col), ...(next ? [next] : [])].slice(-5);
     });
-    setPage(0);
   };
-  const hide = (i: number) => {
-    setHidden(new Set(cols.filter((c) => c.i === i || !visible.some((v) => v.i === c.i)).map((c) => c.i)));
-    if (frozen === i) setFrozen(null);
+  const names = (list: number[]) => list.map((i) => byIndex(i).name);
+  const hide = (list: number[]) => {
+    const gone = new Set(names(list));
+    change({ shown: ordered.filter((c) => !gone.has(c.name)).map((c) => c.name), pins: layout.pins.filter((n) => !gone.has(n)) });
+    sel.clear();
+  };
+  const showAll = () => change({ shown: cols.map((c) => c.name), groups: layout.groups.map((g) => ({ ...g, open: true })) });
+  const pin = (i: number) => { const n = byIndex(i).name; change({ pins: layout.pins.includes(n) ? layout.pins.filter((x) => x !== n) : [...layout.pins, n] }); };
+  /** Puts the moved columns where they were dropped: before that column, or after it when they came from its left. */
+  const move = (moving: number[], target: number | null) => {
+    if (target === null || moving.includes(target)) return;
+    const order = ordered.map((c) => c.name);
+    const list = names(moving), rest = order.filter((n) => !list.includes(n));
+    const to = byIndex(target).name, after = order.indexOf(list[0]) < order.indexOf(to);
+    rest.splice(rest.indexOf(to) + (after ? 1 : 0), 0, ...order.filter((n) => list.includes(n)));
+    change({ order: rest });
+    sel.clear();
   };
   // saved views keep columns by name, so they still fit after the sheet changes
   const state = (): ViewState => ({
-    q, frozen: pinned?.name ?? null, columns: hidden ? visible.map((c) => c.name) : null,
+    q, frozen: layout.pins[layout.pins.length - 1] ?? null, pins: layout.pins, top: layout.top, columns: layout.shown || layout.order.length ? ordered.map((c) => c.name) : null,
     filters: filters.map((f) => ({ ...f, col: byIndex(f.col).name })), sorts: sorts.map((x) => ({ col: byIndex(x.col).name, dir: x.dir })),
   });
   const openView = (v: ViewState) => {
@@ -150,11 +166,12 @@ export function RecordsPanel({ projectId, projects = "", mode, view = "people", 
     const known = <T extends { col: string }>(list: T[]) => list.flatMap((x) => (at(x.col) === undefined ? [] : [{ ...x, col: at(x.col)! }]));
     setFilters(known(v.filters ?? []) as Filter[]);
     setSorts(known(v.sorts ?? []) as Sort[]);
-    setFrozen(v.frozen ? at(v.frozen) ?? null : null);
-    setHidden(v.columns ? new Set(cols.filter((c) => !v.columns!.includes(c.name)).map((c) => c.i)) : null);
-    setQ(v.q ?? ""); setSent(v.q ?? ""); setPage(0);
+    change({ shown: v.columns ?? null, order: v.columns ?? [], pins: v.pins ?? (v.frozen ? [v.frozen] : []), top: v.top ?? 0 });
+    setQ(v.q ?? ""); setSent(v.q ?? "");
   };
-  const reset = () => { setFilters([]); setSorts([]); setPage(0); };
+  const reset = () => { setFilters([]); setSorts([]); };
+  const openRecord = (pos: number) => { setOpenPos(pos); if (wide) sel.goto({ r: pos, c: sel.active?.c ?? 0 }); };
+  const step = (by: number) => openPos !== null && openRecord(Math.max(0, Math.min(rows.total - 1, openPos + by)));
 
   // what the right-click menu offers for the selection
   const selectedCols = [...new Set([...sel.picked.cols, ...sel.picked.rects.flatMap((x) => ids.slice(Math.min(x.c1, x.c2), Math.max(x.c1, x.c2) + 1))])];
@@ -170,28 +187,75 @@ export function RecordsPanel({ projectId, projects = "", mode, view = "people", 
     if (activeCol && (d.can_reveal || !activeCol.sensitive)) {
       const c = activeCol;
       list.push({ label: `Sort by ${c.name} ↑`, run: () => sortColumn(c.i, "asc", false) }, { label: `Sort by ${c.name} ↓`, run: () => sortColumn(c.i, "desc", false) },
-        { label: `Filter ${c.name}…`, run: () => setMenu({ col: c.i, anchor: ctx ? new DOMRect(ctx.x, ctx.y, 0, 0) : null }) },
-        { label: frozen === c.i ? "Unfreeze column" : `Freeze ${c.name}`, run: () => setFrozen(frozen === c.i ? null : c.i) });
+        { label: `Filter ${c.name}…`, run: () => setMenu({ col: c.i, anchor: ctx ? new DOMRect(ctx.x, ctx.y, 0, 0) : null }) });
     }
-    if (selectedCols.length && selectedCols.length < visible.length)
-      list.push({ label: selectedCols.length === 1 ? "Hide this column" : `Hide ${selectedCols.length} columns`, run: () => {
-        setHidden(new Set(cols.filter((c) => selectedCols.includes(c.i) || !visible.some((v) => v.i === c.i)).map((c) => c.i)));
-        if (frozen !== null && selectedCols.includes(frozen)) setFrozen(null);
+    if (selectedCols.length) {
+      const at = visible.findIndex((c) => c.i === selectedCols[0]);
+      list.push("-");
+      list.push({ label: layout.pins.includes(byIndex(selectedCols[0]).name) ? "Unfreeze column" : `Freeze ${selectedCols.length === 1 ? "this column" : "these columns"}`, run: () => {
+        const n = names(selectedCols), on = layout.pins.includes(n[0]);
+        change({ pins: on ? layout.pins.filter((x) => !n.includes(x)) : [...new Set([...layout.pins, ...n])] });
         sel.clear();
       } });
-    if (sel.active && pageRows[sel.active.r]) list.push("-", { label: "Open this record", run: () => setShown(pageRows[sel.active!.r]) });
+      list.push({ label: "Fit to content", run: () => change({ widths: { ...layout.widths, ...Object.fromEntries(selectedCols.map((i) => [byIndex(i).name, fitWidth(byIndex(i).name, i, rows)])) } }) });
+      if (at > 0) list.push({ label: "Move left", run: () => move(selectedCols, visible[at - 1].i) });
+      if (at + selectedCols.length < visible.length) list.push({ label: "Move right", run: () => move(selectedCols, visible[at + selectedCols.length].i) });
+      if (selectedCols.length > 1) list.push({ label: "Group these columns", run: () => {
+        const n = names(selectedCols);
+        change({ groups: [...layout.groups.filter((g) => !g.cols.some((x) => n.includes(x))), { cols: n, open: true }] });
+      } });
+      if (selectedCols.length < visible.length) list.push({ label: selectedCols.length === 1 ? "Hide this column" : `Hide ${selectedCols.length} columns`, run: () => hide(selectedCols) });
+    }
+    if (sel.active) {
+      const at = sel.active.r;
+      list.push("-");
+      if (at < MAX_TOP) list.push({ label: `Freeze rows 1 to ${at + 1}`, run: () => change({ top: at + 1 }) });
+      if (layout.top) list.push({ label: "Unfreeze rows", run: () => change({ top: 0 }) });
+      list.push({ label: "Open this record", run: () => openRecord(at) });
+    }
     list.push({ label: "Clear selection", run: sel.clear });
     return list;
   };
-  const total = res?.total ?? 0;
+  const onKey = (e: React.KeyboardEvent, pageSize: number) => {
+    const more = e.ctrlKey || e.metaKey, k = e.key.toLowerCase();
+    if (more && k === "c" && sel.any) copy();
+    else if (more && e.shiftKey && k === "f") setFull(!full);
+    else if (more && e.altKey && e.code === "Digit0" && selectedCols.length && selectedCols.length < visible.length) hide(selectedCols);
+    else if (more && e.shiftKey && e.code === "Digit0") showAll();
+    else if (e.key === "Enter" && sel.active) openRecord(sel.active.r);
+    else if (e.key === "Escape" && openPos !== null) setOpenPos(null);
+    else if (e.key === "Escape" && !sel.any && full) setFull(false);
+    else if (!wide || !sel.key(e, pageSize)) {
+      if (!sel.active && rows.total && ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(e.key)) sel.goto({ r: 0, c: 0 }); else return;
+    }
+    e.preventDefault();
+  };
+  const total = rows.total;
   const title = (r: Row) => {  // a record is headed by who or what it is about
     if (!master) return `Row ${r.row}`;
     const at = (name: string) => r.cells[cols.findIndex((c) => c.name === name)] || "";
     const by = view === "messages" ? at("Person") : view === "people" ? at("ID") : at("Company");
     return by || at("ID") || `Row ${r.row}`;
   };
-  const pages = Math.max(1, Math.ceil(total / PAGE));
-  const groups = visible.some((c) => c.group) ? visible.reduce<{ name: string; n: number }[]>((acc, c) => { const last = acc[acc.length - 1]; if (last && last.name === c.group) last.n++; else acc.push({ name: c.group, n: 1 }); return acc; }, []) : [];
+  const hiddenCount = cols.length - ordered.length;
+  const gridCols: GridCol[] = visible.map((c) => ({ i: c.i, name: c.name, group: c.group }));
+  const head = (c: GridCol) => {
+    const by = sorts.find((x) => x.col === c.i), on = filtered.has(c.i), usable = d.can_reveal || !byIndex(c.i).sensitive;
+    return (
+      <span className={`cm-head${on ? " on" : ""}`}>
+        <span className="vname">{c.name}</span>{by && <span aria-hidden>{by.dir === "asc" ? "↑" : "↓"}</span>}
+        {usable && <button type="button" className={`cm-open${on ? " on" : ""}`} aria-label={`${c.name}: sort and filter${on ? " (filtered)" : ""}`} onClick={(e) => setMenu({ col: c.i, anchor: e.currentTarget.getBoundingClientRect() })}>
+          {on ? <svg aria-hidden viewBox="0 0 16 16" width="13" height="13"><path d="M2 3h12L9.500 8.500V13l-3-1.500v-3z" fill="currentColor" /></svg> : <span aria-hidden>▾</span>}
+        </button>}
+      </span>);
+  };
+  const cell = (r: Row, c: GridCol, firstCol: boolean) => {
+    const elsewhere = firstCol ? r.hits.filter((h) => !visible.some((v) => v.i === h)) : [];
+    return <>
+      {r.cells[c.i] ? <Hl text={r.cells[c.i]} words={wordsFor(c.i)} /> : <span className="small">—</span>}
+      {elsewhere.length > 0 && <span className="small"> · also in {elsewhere.map((h) => byIndex(h).name).join(", ")}</span>}
+    </>;
+  };
 
   return (
     <div className="stack wide" style={{ gap: 14 }}>
@@ -239,7 +303,7 @@ export function RecordsPanel({ projectId, projects = "", mode, view = "people", 
                 <div className="card pad stack" style={{ position: "absolute", right: 0, zIndex: 5, gap: 4, maxHeight: 320, overflow: "auto", minWidth: 220, boxShadow: "var(--shadow-pop)" }}>
                   {cols.map((c) => (
                     <label key={c.i} className="row" style={{ gap: 8 }}>
-                      <input type="checkbox" checked={visible.some((v) => v.i === c.i)} onChange={(e) => { const now = new Set(hidden ?? cols.filter((x) => !visible.some((v) => v.i === x.i)).map((x) => x.i)); if (e.target.checked) now.delete(c.i); else now.add(c.i); setHidden(now); }} />
+                      <input type="checkbox" checked={ordered.some((v) => v.i === c.i)} onChange={(e) => change({ shown: e.target.checked ? [...ordered.map((x) => x.name), c.name] : ordered.filter((x) => x.i !== c.i).map((x) => x.name) })} />
                       {c.name}
                     </label>
                   ))}
@@ -267,67 +331,85 @@ export function RecordsPanel({ projectId, projects = "", mode, view = "people", 
             {!d.can_reveal && cols.some((c) => c.sensitive) && <div className="small">Emails and phone numbers are shown partly hidden for people who can only view this project, and are not searched.</div>}
           </div>
 
-          <div className="card" style={{ opacity: busy ? 0.7 : 1 }}>
-            <div className="row between pad" style={{ padding: "10px 14px" }}>
-              <strong>{filters.length > 0 || sent ? `${total.toLocaleString()} of ${d.total.toLocaleString()} records` : `${total.toLocaleString()} ${total === 1 ? "record" : "records"}`}</strong>
-              <div className="row">
-                <button className="btn sm" disabled={page === 0} onClick={() => setPage(page - 1)}>Previous</button>
-                <span className="small">Page {page + 1} of {pages}</span>
-                <button className="btn sm" disabled={page + 1 >= pages} onClick={() => setPage(page + 1)}>Next</button>
+          <div className={`card sheetview${full ? " full" : ""}`}>
+            <div className="row between vtools">
+              <strong>{filters.length > 0 || sent ? `${total.toLocaleString()} of ${d.total.toLocaleString()} records` : `${total.toLocaleString()} ${total === 1 ? "record" : "records"}`}{rows.busy && <span className="small"> · loading…</span>}</strong>
+              <div className="row" style={{ flexWrap: "wrap", gap: 6 }}>
+                {hiddenCount > 0 && <button type="button" className="btn sm" onClick={showAll}>Show {hiddenCount} hidden {hiddenCount === 1 ? "column" : "columns"}</button>}
+                <div className="seg" role="group" aria-label="Row spacing">
+                  {(["compact", "comfortable"] as const).map((x) => <button key={x} type="button" className={layout.density === x ? "on" : ""} onClick={() => change({ density: x })}>{x === "compact" ? "Compact" : "Comfortable"}</button>)}
+                </div>
+                <label className="row small" style={{ gap: 6, margin: 0 }}><input type="checkbox" checked={layout.wrap} onChange={(e) => change({ wrap: e.target.checked })} />Wrap text</label>
+                <select aria-label="Zoom" value={layout.zoom} onChange={(e) => change({ zoom: Number(e.target.value) })}>
+                  {ZOOMS.map((x) => <option key={x} value={x}>{Math.round(x * 100)}%</option>)}
+                </select>
+                <button type="button" className="btn sm" onClick={() => change({ widths: { ...layout.widths, ...Object.fromEntries(visible.map((c) => [c.name, fitWidth(c.name, c.i, rows)])) } })}>Fit columns</button>
+                <button type="button" className="btn sm" onClick={() => change(PLAIN)}>Reset layout</button>
+                {wide && <button type="button" className="btn sm" aria-expanded={keys} onClick={() => setKeys(!keys)}>Shortcuts</button>}
+                <button type="button" className="btn sm" onClick={() => setFull(!full)}>{full ? "Exit full screen" : "Full screen"}</button>
               </div>
             </div>
-            {wide && <div className="small selhint">Click or drag to select. Ctrl adds, Shift extends, right-click for actions, double-click opens a record.</div>}
-            <div className="scroll" tabIndex={wide ? 0 : undefined} onKeyDown={(e) => {
-              if (!wide || (e.target as HTMLElement).tagName === "BUTTON") return;
-              if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "c" && sel.any) { e.preventDefault(); copy(); }
-              else if (e.key === "Enter" && sel.active && pageRows[sel.active.r]) { e.preventDefault(); setShown(pageRows[sel.active.r]); }
-              else if (sel.key(e)) e.preventDefault();
-            }}><table className={[pinned ? "frozen" : "", wide ? "selectable" : ""].join(" ")}>
-              <thead>
-                {groups.length > 0 && !pinned && <tr><th />{groups.map((g, i) => <th key={i} colSpan={g.n} className="small" style={{ textAlign: "left" }}>{g.name}</th>)}</tr>}
-                <tr><th>{wide ? <button type="button" className="cm-head" title="Select everything" onClick={sel.all}>Row</button> : "Row"}</th>{visible.map((c, n) => {
-                  const by = sorts.find((x) => x.col === c.i);
-                  const on = filtered.has(c.i);
-                  const usable = d.can_reveal || !c.sensitive;
-                  return (
-                    <th key={c.i} scope="col" className={sel.picked.cols.includes(c.i) ? "sel" : undefined} aria-sort={by ? (by.dir === "asc" ? "ascending" : "descending") : "none"}
-                      onMouseDown={(e) => { if (wide && e.button === 0 && !(e.target as HTMLElement).closest(".cm-open")) { e.preventDefault(); (e.currentTarget.closest(".scroll") as HTMLElement).focus({ preventScroll: true }); sel.start("col", { r: 0, c: n }, e); } }}
-                      onMouseEnter={() => sel.drag({ r: 0, c: n })}
-                      onContextMenu={(e) => { if (!wide) return; e.preventDefault(); if (!sel.picked.cols.includes(c.i)) sel.start("col", { r: 0, c: n }, { shiftKey: false, ctrlKey: false, metaKey: false }); setCtx({ x: e.clientX, y: e.clientY }); }}>
-                      <span className={`cm-head${on ? " on" : ""}`}>
-                        <span>{c.name}</span>{by && <span aria-hidden>{by.dir === "asc" ? "↑" : "↓"}</span>}
-                        {usable && <button type="button" className={`cm-open${on ? " on" : ""}`} aria-label={`${c.name}: sort and filter${on ? " (filtered)" : ""}`} onClick={(e) => setMenu({ col: c.i, anchor: e.currentTarget.getBoundingClientRect() })}>
-                          {on ? <svg aria-hidden viewBox="0 0 16 16" width="13" height="13"><path d="M2 3h12L9.500 8.500V13l-3-1.500v-3z" fill="currentColor" /></svg> : <span aria-hidden>▾</span>}
-                        </button>}
-                      </span>
-                    </th>);
-                })}</tr>
-              </thead>
-              <tbody>
-                {pageRows.map((r, ri) => (
-                  <tr key={r.row} onClick={wide ? undefined : () => setShown(r)} onDoubleClick={wide ? () => setShown(r) : undefined} style={{ cursor: wide ? "cell" : "pointer" }}>
-                    <td className={`small num${wide ? " rowsel" : ""}${sel.hasRow(ri) ? " sel" : ""}`}
-                      onMouseDown={(e) => { if (wide && e.button === 0) { e.preventDefault(); (e.currentTarget.closest(".scroll") as HTMLElement).focus({ preventScroll: true }); sel.start("row", { r: ri, c: 0 }, e); } }}
-                      onMouseEnter={() => sel.drag({ r: ri, c: 0 })}
-                      onContextMenu={(e) => { if (!wide) return; e.preventDefault(); if (!sel.hasRow(ri)) sel.start("row", { r: ri, c: 0 }, { shiftKey: false, ctrlKey: false, metaKey: false }); setCtx({ x: e.clientX, y: e.clientY }); }}>{r.row}</td>
-                    {visible.map((c, n) => {
-                      const elsewhere = n === 0 ? r.hits.filter((h) => !visible.some((v) => v.i === h)) : [];
-                      return (
-                        <td key={c.i} style={{ maxWidth: 280, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={r.cells[c.i]}
-                          className={wide ? [sel.has(ri, n) ? "sel" : "", sel.active?.r === ri && sel.active.c === n ? "act" : ""].join(" ") : undefined}
-                          onMouseDown={(e) => { if (wide && e.button === 0) { e.preventDefault(); (e.currentTarget.closest(".scroll") as HTMLElement).focus({ preventScroll: true }); sel.start("cell", { r: ri, c: n }, e); } }}
-                          onMouseEnter={() => sel.drag({ r: ri, c: n })}
-                          onContextMenu={(e) => { if (!wide) return; e.preventDefault(); if (!sel.has(ri, n)) sel.start("cell", { r: ri, c: n }, { shiftKey: false, ctrlKey: false, metaKey: false }); setCtx({ x: e.clientX, y: e.clientY }); }}>
-                          {r.cells[c.i] ? <Hl text={r.cells[c.i]} words={wordsFor(c.i)} /> : <span className="small">—</span>}
-                          {elsewhere.length > 0 && <div className="small">also found in: {elsewhere.map((h) => byIndex(h).name).join(", ")}</div>}
-                        </td>
-                      );
-                    })}
-                  </tr>
+            {layout.groups.length > 0 && (
+              <div className="row vbar"><span className="small">Column groups:</span>
+                {layout.groups.map((g, n) => (
+                  <span key={n} className="chip cm-chip">
+                    <button type="button" className="linkish" aria-expanded={g.open} onClick={() => change({ groups: layout.groups.map((x, k) => (k === n ? { ...x, open: !x.open } : x)) })}>{g.open ? "−" : "+"} {g.cols[0]} … {g.cols[g.cols.length - 1]} ({g.cols.length})</button>
+                    <button type="button" className="linkish" aria-label="Remove group" onClick={() => change({ groups: layout.groups.filter((_, k) => k !== n) })}>×</button>
+                  </span>
                 ))}
-                {res && res.rows.length === 0 && <tr><td colSpan={visible.length + 1} className="empty">No record matches. Try fewer words or remove a filter.</td></tr>}
-              </tbody>
-            </table></div>
+              </div>
+            )}
+            {keys && <div className="vbar vkeys">{SHORTCUTS.map(([a, b]) => <div key={a} className="small"><strong>{a}</strong> {b}</div>)}</div>}
+            {wide && <div className="small selhint">Click or drag to select. Right-click for actions. Double-click or Enter opens a record. Drag a selected column heading to move it.</div>}
+            <div className="vbody">
+              <Grid cols={gridCols} layout={layout} change={change} rows={rows} sel={sel} wide={wide} full={full} resetKey={query}
+                number={(pos, r) => (master ? pos + 1 : r.row)} head={head} cell={cell}
+                sorted={(i) => { const by = sorts.find((x) => x.col === i); return by ? (by.dir === "asc" ? "ascending" : "descending") : "none"; }}
+                onOpen={openRecord} onMenu={(x, y) => setCtx({ x, y })} onMove={move} onKey={onKey} />
+              {openPos !== null && (
+                <aside className="vside" aria-label="Record" onKeyDown={(e) => e.key === "Escape" && setOpenPos(null)}>
+                  <div className="row between" style={{ gap: 8 }}>
+                    <span className="small">{(openPos + 1).toLocaleString()} of {total.toLocaleString()}</span>
+                    <div className="row" style={{ gap: 6 }}>
+                      <button type="button" className="btn sm" disabled={openPos === 0} onClick={() => step(-1)}>‹ Previous</button>
+                      <button type="button" className="btn sm" disabled={openPos + 1 >= total} onClick={() => step(1)}>Next ›</button>
+                      <button type="button" className="btn sm" onClick={() => setOpenPos(null)}>Close</button>
+                    </div>
+                  </div>
+                  {!shown ? <Status error="" loading /> : <>
+                    <h2 style={{ margin: 0 }}>{title(shown)}</h2>
+                    <table className="vfields"><tbody>
+                      {cols.filter((c) => shown.cells[c.i] && !(view === "messages" && ["Stage", "Date", "Status", "Message", "Reply"].includes(c.name))).map((c) => <tr key={c.i}><th scope="row">{c.name}{c.group && <div className="small">{c.group}</div>}</th><td><Hl text={shown.cells[c.i]} words={wordsFor(c.i)} /></td></tr>)}
+                    </tbody></table>
+                    {master && people && (
+                      <div className="stack" style={{ gap: 6 }}>
+                        <strong>{people.length} {people.length === 1 ? "person" : "people"} at this company</strong>
+                        {people.length === 0 && <div className="small">Nobody is known here yet: only the company itself is in the spreadsheets.</div>}
+                        {people.map((p) => (
+                          <div key={p.id} className="card pad" style={{ padding: "8px 12px" }}>
+                            <div>{p.name || p.id}{p.title && <span className="small"> · {p.title}</span>}</div>
+                            <div className="small">{p.messages || 0} {Number(p.messages) === 1 ? "message" : "messages"} · {p.replies || 0} {Number(p.replies) === 1 ? "reply" : "replies"}{p.status && ` · ${p.status}`}</div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    {master && thread && (
+                      <div className="stack" style={{ gap: 8 }}>
+                        <strong>{view === "messages" ? "Whole conversation: " : ""}{thread.messages.length} {thread.messages.length === 1 ? "message" : "messages"}</strong>
+                        {thread.messages.map((m, i) => (
+                          <div key={i} className="card pad" style={{ padding: "8px 12px" }}>
+                            <div className="small">{[m.stage, m.date || "no date", m.status, m.note && `connection: ${m.note}`, `${m.file} › ${m.tab} #${m.row}`, m.also?.length ? `also in ${m.also.join(", ")}` : ""].filter(Boolean).join(" · ")}</div>
+                            <div style={{ whiteSpace: "pre-wrap", wordBreak: "break-word" }}>{m.message || (m.reply ? "" : <span className="small">(no text)</span>)}</div>
+                            {m.reply && <div style={{ whiteSpace: "pre-wrap", wordBreak: "break-word", marginTop: 6, paddingLeft: 10, borderLeft: "3px solid var(--accent)" }}><span className="small">Reply</span><br />{m.reply}</div>}
+                          </div>
+                        ))}
+                        <div className="small">Made from: {thread.sources.map((s) => `${s[0]} › ${s[1]} #${s[2]}`).join(" · ")}</div>
+                      </div>
+                    )}
+                  </>}
+                </aside>
+              )}
+            </div>
             {wide && sel.any && <SelectionBar figures={figures} onCopy={copy} onMore={(x, y) => setCtx({ x, y })} onClear={sel.clear} />}
           </div>
         </>
@@ -335,51 +417,14 @@ export function RecordsPanel({ projectId, projects = "", mode, view = "people", 
 
       {menu && byIndex(menu.col) && (
         <ColumnMenu key={menu.col} col={{ i: menu.col, name: byIndex(menu.col).name, type: typeOf(byIndex(menu.col)) }} anchor={menu.anchor}
-          filter={filters.find((f) => f.col === menu.col)} sorts={sorts} frozen={frozen === menu.col} canValues={!!d.can_reveal || !byIndex(menu.col).sensitive}
+          filter={filters.find((f) => f.col === menu.col)} sorts={sorts} frozen={layout.pins.includes(byIndex(menu.col).name)} canValues={!!d.can_reveal || !byIndex(menu.col).sensitive}
           url={`${base}/values${vq ? `?${vq}` : ""}`} body={{ file_id: master ? null : d.file?.id ?? null, q: sent, filters }}
           onApply={(f) => apply(menu.col, f)} onSort={(dir, add) => sortColumn(menu.col, dir, add)}
-          onHide={() => hide(menu.col)} onFreeze={() => setFrozen(frozen === menu.col ? null : menu.col)} onClose={() => setMenu(null)} />
+          onHide={() => hide([menu.col])} onFreeze={() => pin(menu.col)} onClose={() => setMenu(null)} />
       )}
 
       {ctx && <ContextMenu x={ctx.x} y={ctx.y} actions={actions()} onClose={() => setCtx(null)} />}
 
-      <dialog ref={dlg} className="dlg" style={{ width: "min(560px, calc(100vw - 32px))" }} onClose={() => setShown(null)}>
-        {shown && (
-          <form method="dialog">
-            <div className="row between"><h2 style={{ margin: 0 }}>{title(shown)}</h2><button className="btn sm" value="close">Close</button></div>
-            <div className="scroll" style={{ maxHeight: "60vh" }}>
-              <table><tbody>
-                {cols.filter((c) => shown.cells[c.i] && !(view === "messages" && ["Stage", "Date", "Status", "Message", "Reply"].includes(c.name))).map((c) => <tr key={c.i}><th scope="row" style={{ width: "40%" }}>{c.name}{c.group && <div className="small">{c.group}</div>}</th><td style={{ wordBreak: "break-word" }}><Hl text={shown.cells[c.i]} words={wordsFor(c.i)} /></td></tr>)}
-              </tbody></table>
-              {master && people && (
-                <div className="stack" style={{ gap: 6, marginTop: 14 }}>
-                  <strong>{people.length} {people.length === 1 ? "person" : "people"} at this company</strong>
-                  {people.length === 0 && <div className="small">Nobody is known here yet: only the company itself is in the spreadsheets.</div>}
-                  {people.map((p) => (
-                    <div key={p.id} className="card pad" style={{ padding: "8px 12px" }}>
-                      <div>{p.name || p.id}{p.title && <span className="small"> · {p.title}</span>}</div>
-                      <div className="small">{p.messages || 0} {Number(p.messages) === 1 ? "message" : "messages"} · {p.replies || 0} {Number(p.replies) === 1 ? "reply" : "replies"}{p.status && ` · ${p.status}`}</div>
-                    </div>
-                  ))}
-                </div>
-              )}
-              {master && thread && (
-                <div className="stack" style={{ gap: 8, marginTop: 14 }}>
-                  <strong>{view === "messages" ? "Whole conversation: " : ""}{thread.messages.length} {thread.messages.length === 1 ? "message" : "messages"}</strong>
-                  {thread.messages.map((m, i) => (
-                    <div key={i} className="card pad" style={{ padding: "8px 12px" }}>
-                      <div className="small">{[m.stage, m.date || "no date", m.status, m.note && `connection: ${m.note}`, `${m.file} › ${m.tab} #${m.row}`, m.also?.length ? `also in ${m.also.join(", ")}` : ""].filter(Boolean).join(" · ")}</div>
-                      <div style={{ whiteSpace: "pre-wrap", wordBreak: "break-word" }}>{m.message || (m.reply ? "" : <span className="small">(no text)</span>)}</div>
-                      {m.reply && <div style={{ whiteSpace: "pre-wrap", wordBreak: "break-word", marginTop: 6, paddingLeft: 10, borderLeft: "3px solid var(--accent)" }}><span className="small">Reply</span><br />{m.reply}</div>}
-                    </div>
-                  ))}
-                  <div className="small">Made from: {thread.sources.map((s) => `${s[0]} › ${s[1]} #${s[2]}`).join(" · ")}</div>
-                </div>
-              )}
-            </div>
-          </form>
-        )}
-      </dialog>
     </div>
   );
 }

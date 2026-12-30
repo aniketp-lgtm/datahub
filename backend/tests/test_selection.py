@@ -61,3 +61,14 @@ def test_selection_on_master_and_combined_master(w):
         cols = {c["name"]: c["i"] for c in w.admin.get(base + q).json()["columns"]}
         d = w.admin.post(f"{base}/select{q}", json={"cols": [cols["Name"]], "copy_text": True}).json()
         assert d["rows"] == total and len(d["text"].split("\n")) == total + 1
+
+
+def test_a_block_can_be_given_as_positions_in_the_sorted_result(w):
+    """The table fetches rows as they scroll into view, so a selection names places in the list, fetched or not."""
+    f = w.upload(w.pm, name="span.xlsx", content=_workbook([("P", [["Name", "City"], ["Cara", "Pune"], ["Asha", "Delhi"], ["Bela", "Pune"]])]))
+    assert f
+    base = f"/api/projects/{w.p1}/records"
+    d = w.pm.get(base).json()
+    name = d["columns"][0]["i"]
+    body = {"file_id": d["file"]["id"], "sorts": [{"col": name, "dir": "asc"}], "blocks": [{"span": [1, 2], "cols": [name]}], "copy_text": True}
+    assert w.pm.post(f"{base}/select", json=body).json()["text"] == "Bela\nCara"

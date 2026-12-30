@@ -17,14 +17,15 @@ const between = (x: number, a: number, b: number) => x >= Math.min(a, b) && x <=
 const range = (a: number, b: number) => Array.from({ length: Math.abs(b - a) + 1 }, (_, i) => Math.min(a, b) + i);
 type Mods = { shiftKey: boolean; ctrlKey: boolean; metaKey: boolean };
 
-/** `ids`: the shown columns in order. `rows`: how many rows are on the page. */
-export function useSelection(ids: number[], rows: number, resetPage: string, resetAll: string) {
+/** `ids`: the shown columns in order. `rows`: how many rows the search found; rows are known by their position. */
+export function useSelection(ids: number[], rows: number, resetRows: string, resetAll: string) {
   const [picked, setPicked] = useState<Picked>(NONE);
   const [active, setActive] = useState<Cell | null>(null);
   const [dragging, setDragging] = useState<"" | "cell" | "row" | "col">("");
   const anchor = useRef<Cell>({ r: 0, c: 0 });
+  const [moved, setMoved] = useState(0);   // counts keyboard-like moves, which the table scrolls to follow
   const before = useRef<Picked>(NONE);   // what was selected before the drag in progress (Ctrl keeps it)
-  useEffect(() => { setPicked((p) => ({ cols: p.cols, rects: [] })); setActive(null); }, [resetPage]);
+  useEffect(() => { setPicked((p) => ({ cols: p.cols, rects: [] })); setActive(null); }, [resetRows]);
   useEffect(() => { setPicked(NONE); setActive(null); }, [resetAll]);
   useEffect(() => {
     const up = () => setDragging("");
@@ -65,35 +66,45 @@ export function useSelection(ids: number[], rows: number, resetPage: string, res
   const all = () => setPicked({ cols: [...ids], rects: [] });
   const clear = () => { setPicked(NONE); setActive(null); };
   /** Arrow keys and friends. Returns true when the key was used. */
-  function key(e: React.KeyboardEvent): boolean {
+  function key(e: React.KeyboardEvent, pageSize = 20): boolean {
     const more = e.ctrlKey || e.metaKey;
     if (e.key === "Escape") { clear(); return true; }
     if (more && e.key.toLowerCase() === "a") { all(); return true; }
     if (!active) return false;
     if (e.key === " " && e.ctrlKey) { setPicked({ cols: [ids[active.c]], rects: [] }); return true; }
     if (e.key === " " && e.shiftKey) { setPicked({ cols: [], rects: [box({ r: active.r, c: 0 }, { r: active.r, c: last })] }); return true; }
-    const step: Record<string, [number, number]> = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] };
+    const step: Record<string, [number, number]> = {
+      ArrowUp: [more ? -rows : -1, 0], ArrowDown: [more ? rows : 1, 0], ArrowLeft: [0, more ? -ids.length : -1], ArrowRight: [0, more ? ids.length : 1],
+      PageUp: [-pageSize, 0], PageDown: [pageSize, 0], Home: [more ? -rows : 0, -ids.length], End: [more ? rows : 0, ids.length],
+    };
     if (!step[e.key]) return false;
     const [dr, dc] = step[e.key];
-    const clamp = (x: number, max: number) => Math.max(0, Math.min(max, x));
-    const next = { r: clamp(more ? active.r + dr * rows : active.r + dr, rows - 1), c: clamp(more ? active.c + dc * ids.length : active.c + dc, last) };
-    if (!e.shiftKey) anchor.current = next;
-    setActive(next);
-    setPicked({ cols: [], rects: [box(anchor.current, next)] });
+    goto({ r: active.r + dr, c: active.c + dc }, e.shiftKey);
     return true;
   }
+  /** Moves to a cell, or with `extend` stretches the selection to it. */
+  function goto(at: Cell, extend = false) {
+    const clamp = (x: number, max: number) => Math.max(0, Math.min(max, x));
+    const next = { r: clamp(at.r, rows - 1), c: clamp(at.c, last) };
+    if (!extend) anchor.current = next;
+    setActive(next);
+    setPicked({ cols: [], rects: [box(anchor.current, next)] });
+    setMoved((n) => n + 1);
+  }
+  const stop = () => setDragging("");   // after a right-click, which selects but never drags
   const has = (r: number, c: number) => picked.cols.includes(ids[c]) || picked.rects.some((x) => between(r, x.r1, x.r2) && between(c, x.c1, x.c2));
   const hasRow = (r: number) => picked.rects.some((x) => between(r, x.r1, x.r2));
   const any = picked.cols.length > 0 || picked.rects.length > 0;
-  return { picked, active, dragging: dragging !== "", any, has, hasRow, start, drag, all, clear, key };
+  return { picked, active, dragging: dragging !== "", any, has, hasRow, start, drag, all, clear, key, goto, stop, moved };
 }
 
-/** What the server is asked about: whole columns, blocks of row numbers, and the column order on screen. */
-export function request(p: Picked, ids: number[], rowNumbers: number[]) {
+/** What the server is asked about: whole columns, blocks of rows (first and last position in the search result,
+ *  so rows not fetched yet count too), and the column order on screen. */
+export function request(p: Picked, ids: number[]) {
   return {
     cols: p.cols, order: ids,
     blocks: p.rects.map((x) => ({
-      rows: range(x.r1, x.r2).map((r) => rowNumbers[r]).filter((n) => n !== undefined),
+      span: [Math.min(x.r1, x.r2), Math.max(x.r1, x.r2)],
       cols: range(x.c1, x.c2).map((c) => ids[c]).filter((n) => n !== undefined),
     })),
   };

@@ -334,6 +334,7 @@ def column_type(entry: dict, c: dict) -> str:
         kind = c["kind"] if c["kind"] in ("number", "date") else "text"
         if kind == "text" and not c.get("activity") and not c["sensitive"] and not cm._ID.search(norm(c["name"])):
             values = [cells[c["i"]] for _, cells in entry["sheet"].rows if cells[c["i"]]]
+            values = values[::max(1, len(values) // 500)]  # an even sample: reading 50,000 as dates takes many seconds
             if len(values) >= 3 and sum(parse_date(v) is not None for v in values) >= 0.8 * len(values):
                 kind = "date"
         types[c["i"]] = kind
@@ -562,8 +563,12 @@ def selection(entry: dict, q: str, filters: list[dict], sorts: list[dict], cols:
     for c in cols:
         if c in by_index:
             picked.setdefault(c, set()).update(kept)
+    ordered = _sorted(entry, keep, usable, sorts) if any(b.get("span") for b in blocks) else []
     for block in blocks:
         rows = {at[n] for n in block.get("rows", []) if n in at and at[n] in kept}
+        if len(block.get("span") or []) == 2:
+            first, last = block["span"]
+            rows.update(ordered[max(first, 0):max(last + 1, 0)])
         for c in block.get("cols", []):
             if c in by_index and rows:
                 picked.setdefault(c, set()).update(rows)

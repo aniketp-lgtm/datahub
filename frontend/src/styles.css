@@ -623,8 +623,6 @@ dialog.dlg.cm{width:min(340px,calc(100vw - 24px));max-height:calc(100vh - 16px);
 .cm-caret{opacity:.6}
 .cm-chip{display:inline-flex;align-items:center;gap:8px;height:auto;min-height:30px}
 @media (min-width:701px){
-table.frozen th:nth-child(2),table.frozen td:nth-child(2){position:sticky;left:0;z-index:2;background:var(--surface);box-shadow:1px 0 0 var(--line-strong)}
-table.frozen thead th:nth-child(2){background:var(--surface-2)}
 }
 .picker{position:relative}
 .picker>summary{list-style:none;display:inline-flex;align-items:center;gap:8px;max-width:min(320px,calc(100vw - 48px))}
@@ -634,11 +632,6 @@ table.frozen thead th:nth-child(2){background:var(--surface-2)}
 .picker-list{max-height:260px;overflow:auto;border-top:1px solid var(--line);border-bottom:1px solid var(--line);padding:4px 0}
 @media (max-width:700px){.picker-menu{right:auto;left:0}}
 /* selecting cells, rows and columns */
-table.selectable{user-select:none;-webkit-user-select:none}
-table.selectable td.rowsel{cursor:pointer}
-table.selectable thead th{cursor:pointer}
-table.selectable tbody tr>td.sel,table.selectable tbody tr:hover>td.sel,table.selectable thead th.sel{background:var(--accent-soft)}
-table.selectable td.act{box-shadow:inset 0 0 0 2px var(--accent)}
 .cm-open{background:none;border:none;padding:0 4px;height:auto;min-height:0;margin:0;font:inherit;color:inherit;cursor:pointer;opacity:.65;display:inline-flex;align-items:center}
 .cm-open:hover,.cm-open.on{opacity:1;color:var(--accent-ink)}
 .selhint{padding:0 14px 8px}
@@ -690,3 +683,47 @@ table.sheet td.insel{background:var(--accent-soft)}
 @media (prefers-color-scheme: dark){:root:not([data-theme="light"]) .chart-mark{fill:#3987e5}:root:not([data-theme="light"]) .chart-line{stroke:#3987e5;fill:none}}
 :root[data-theme="dark"] .chart-mark{fill:#3987e5}
 :root[data-theme="dark"] .chart-line{stroke:#3987e5;fill:none}
+
+/* ---- the searchable table drawn as a spreadsheet (Grid.tsx) ---- */
+.sheetview{display:flex;flex-direction:column;min-width:0}
+.sheetview.full{position:fixed;inset:0;z-index:30;border-radius:0;margin:0}
+.vtools{padding:10px 14px;flex-wrap:wrap;gap:8px}
+.vbar{padding:0 14px 8px;flex-wrap:wrap;gap:6px}
+.vkeys{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:4px 16px}
+.vbody{display:flex;min-height:0;flex:1;border-top:1px solid var(--line)}
+.vscroll{overflow:auto;flex:1;min-width:0;max-height:70vh;overscroll-behavior:contain}
+.vscroll.full{max-height:none}
+.vscroll:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+table.vgrid{table-layout:fixed;border-collapse:separate;border-spacing:0;max-width:none}
+table.vgrid th,table.vgrid td{padding:0 8px;border-right:1px solid var(--line);border-bottom:1px solid var(--line);overflow:hidden;text-align:left;vertical-align:middle;background:var(--surface);color:var(--text);box-sizing:border-box}
+table.vgrid thead{position:sticky;top:0;z-index:3}
+table.vgrid thead th{background:var(--surface-2);color:var(--muted);font-size:.92em;position:relative;white-space:nowrap;height:26px}
+table.vgrid tr.vletters th{text-align:center;font-weight:500;height:20px;cursor:pointer}
+table.vgrid tr.vletters button{background:none;border:0;padding:0;height:auto;color:var(--muted);cursor:pointer;font-size:10px}
+table.vgrid tr.vgroups th{font-weight:600}
+table.vgrid .rowno{position:sticky;left:0;z-index:2;text-align:center;padding:0;background:var(--surface-2);color:var(--muted);font-weight:500;font-size:.88em;font-variant-numeric:tabular-nums;cursor:pointer}
+table.vgrid tbody th.rowno{position:sticky}
+table.vgrid .fcol{position:sticky;z-index:1;box-shadow:1px 0 0 var(--line-strong)}
+table.vgrid thead th.fcol,table.vgrid thead th.rowno{position:sticky;z-index:4}
+table.vgrid thead tr.frow th,table.vgrid thead tr.frow td{position:sticky;z-index:3;border-bottom-color:var(--line-strong)}
+table.vgrid thead tr.frow td{background:var(--surface);color:var(--text);font-size:1em;font-weight:400;white-space:normal}
+table.vgrid thead tr.frow td.fcol,table.vgrid thead tr.frow th.rowno{z-index:5}
+table.vgrid tr.vgap td{padding:0;border:0}
+table.vgrid .vcell{display:-webkit-box;-webkit-box-orient:vertical;overflow:hidden;text-overflow:ellipsis;word-break:break-word;line-height:18px}
+table.vgrid .cm-head{max-width:100%}
+table.vgrid .vname{overflow:hidden;text-overflow:ellipsis}
+table.vgrid th.drop{box-shadow:inset 3px 0 0 var(--accent)}
+.vsize{position:absolute;touch-action:none}
+.vsize.col{top:0;right:0;width:7px;height:100%;cursor:col-resize}
+.vsize.row{left:0;bottom:0;height:5px;width:100%;cursor:row-resize}
+.vsize.col:hover,.vsize.row:hover{background:var(--accent)}
+table.vgrid.selectable{user-select:none;-webkit-user-select:none}
+table.vgrid.selectable tbody td,table.vgrid.selectable tr.frow td{cursor:cell}
+table.vgrid tbody tr:hover>td{background:var(--surface)}
+table.vgrid tr>td.sel,table.vgrid tbody tr:hover>td.sel,table.vgrid thead tr>th.sel,table.vgrid tr>th.rowno.sel,table.vgrid thead tr.frow td.sel{background:var(--accent-soft)}
+table.vgrid td.act{box-shadow:inset 0 0 0 2px var(--accent)}
+.vside{width:380px;max-width:45%;flex:none;overflow:auto;max-height:70vh;border-left:1px solid var(--line-strong);padding:12px 14px;display:flex;flex-direction:column;gap:12px}
+.sheetview.full .vside{max-height:none}
+table.vfields th,table.vfields td{padding:6px 8px;vertical-align:top;word-break:break-word}
+table.vfields th{width:38%;font-size:12.5px;color:var(--muted);text-align:left}
+@media (max-width:900px){.vside{position:fixed;inset:0;width:auto;max-width:none;max-height:none;z-index:35;background:var(--surface);border:0}}

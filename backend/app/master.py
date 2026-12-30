@@ -3,6 +3,7 @@
 Columns with different names are matched by meaning (Name / Prospects / Contact person are all the person's name),
 repeated rows are merged into one, and every message is kept in full and listed under its prospect. The original
 spreadsheets are never touched."""
+import ctypes
 import hashlib
 import io
 import logging
@@ -761,6 +762,7 @@ def _run(project_id) -> None:
 _entries: dict = {}
 
 
+MAX_ENTRIES = 3
 VIEWS = {"people": "People", "companies": "Companies", "firmographics": "Firmographics", "messages": "Messages"}
 
 
@@ -797,8 +799,8 @@ def entry(m: MasterSheet, view: str = "people") -> dict:
         view = "people"
     key = (m.project_id, m.built_at.isoformat(), view)
     if key not in _entries:
-        if len(_entries) > 8:
-            _entries.clear()
+        while len(_entries) >= MAX_ENTRIES:   # a big table is tens of megabytes: keep only the last few
+            _entries.pop(next(iter(_entries)))
         if view == "firmographics":
             cols, rows = _firmographics(m)
         elif view == "messages":
@@ -808,8 +810,9 @@ def entry(m: MasterSheet, view: str = "people") -> dict:
         # the project cell of a combined master holds a list: shown joined, but each project is filtered on its own
         at = next((i for i, c in enumerate(cols) if c["name"] == PROJECT_COLUMN), None)
         parts = [list(r[at] or []) for r in rows] if at is not None else []
+        seen: dict[str, str] = {}   # repeated values (statuses, cities, dates) are kept once
         sheet = Sheet(VIEWS[view] if view != "people" else "Master", [c["name"] for c in cols],
-                      [(i + 1, ["; ".join(c) if isinstance(c, list) else c if c is not None else "" for c in r])
+                      [(i + 1, [seen.setdefault(x, x) for x in ("; ".join(c) if isinstance(c, list) else c if c is not None else "" for c in r)])
                        for i, r in enumerate(rows)], [c["group"] for c in cols])
         columns = records._describe(sheet)
         virtual = {} if at is None else {at: {"shown": [", ".join(x) for x in parts], "parts": parts,
@@ -817,7 +820,18 @@ def entry(m: MasterSheet, view: str = "people") -> dict:
         _entries[key] = {"sheet": sheet, "tab": sheet.name, "others": [], "columns": columns, "activity": [], "virtual": virtual,
                          "nums": {c["i"]: [cm._number(cells[c["i"]]) if cells[c["i"]] else None for _, cells in sheet.rows]
                                   for c in columns if c["kind"] == "number"}}
+        out = _entries[key]
+        _hand_back_memory()
+        return out
     return _entries[key]
+
+
+def _hand_back_memory() -> None:
+    """Returns freed memory to the system after building a big table (the free host has little of it)."""
+    try:
+        ctypes.CDLL(None).malloc_trim(0)
+    except (OSError, AttributeError):  # not on Linux with glibc
+        pass
 
 
 def workbook(m: MasterSheet) -> bytes:
