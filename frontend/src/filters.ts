@@ -9,7 +9,8 @@ export type Value = { v: string; n: number; d?: string };
 
 // how many boxes each condition needs, and what goes in them
 export type Op = { op: string; label: string; boxes: 0 | 1 | 2; input?: "number" | "date" | "text" };
-const EMPTY: Op[] = [{ op: "empty", label: "is empty", boxes: 0 }, { op: "filled", label: "is not empty", boxes: 0 }];
+const EMPTY: Op[] = [{ op: "empty", label: "is empty", boxes: 0 }, { op: "filled", label: "is not empty", boxes: 0 },
+  { op: "repeated", label: "is repeated", boxes: 0 }, { op: "unique", label: "appears only once", boxes: 0 }];
 export const OPS: Record<ColType, Op[]> = {
   text: [...["contains:contains", "not_contains:does not contain", "starts:starts with", "ends:ends with", "eq:is exactly", "neq:is not"]
     .map((x): Op => { const [op, label] = x.split(":"); return { op, label, boxes: 1, input: "text" }; }), ...EMPTY],
@@ -46,4 +47,12 @@ export function describe(f: Filter, name: string, type: ColType): string {
   const shown = f.values.map((v) => v || "(Blanks)");
   const list = shown.length > 3 ? `${shown.slice(0, 3).join(", ")} and ${shown.length - 3} more` : shown.join(", ");
   return f.op === "in" ? `${name}: ${list}` : `${name}: all except ${list}`;
+}
+
+export type Rule = Cond & { col: number };
+export type Group = { join: "and" | "or"; rules: Rule[] };
+
+export function describeGroups(groups: Group[], join: "and" | "or", col: (i: number) => { name: string; type: ColType }): string {
+  const one = (g: Group) => g.rules.map((r) => describe({ col: r.col, op: "cond", join: "and", conds: [r] }, col(r.col).name, col(r.col).type)).join(` ${g.join} `);
+  return groups.map((g) => (groups.length > 1 && g.rules.length > 1 ? `(${one(g)})` : one(g))).join(` ${join} `);
 }

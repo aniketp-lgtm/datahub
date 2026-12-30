@@ -482,3 +482,71 @@ def test_hiding_contacts_leaves_other_numbers_alone():
     for hidden in ("9876543210", "+91-98765-43210", "(080) 2345 6789", "9876543210 9123456780", "https://wa.me/919876543210",
                    "Mob9876543210", "a.b@c.example"):
         assert hide_contacts(hidden) != hidden and "•" in hide_contacts(hidden)
+
+
+def _names(w, client=None, **body):
+    d, cols = describe(w, client)
+    return sorted(r["cells"][cols["Name"]["i"]] for r in view(w, client, **body)["rows"]), cols
+
+
+def test_search_words_phrases_columns_and_leaving_out(w):
+    load(w)
+    build(w)
+    everyone = ["Asha Rao", "Meera Iyer", "Neha Jain", "Rohan Das", "Vikram Shah"]
+    assert _names(w)[0] == everyone
+    assert _names(w, q="asha foods")[0] == ["Asha Rao"]
+    assert _names(w, q="asha vikram", match="any")[0] == ["Asha Rao", "Vikram Shah"]
+    assert _names(w, q="Shah Metals", match="phrase")[0] == ["Vikram Shah"]
+    assert _names(w, q='"metals shah"')[0] == []
+    assert _names(w, q="pvt -asha")[0] == ["Neha Jain", "Rohan Das"]
+    assert _names(w, q="pvt", exclude="asha rohan")[0] == ["Neha Jain"]
+    assert _names(w, q='company:"shah metals"')[0] == ["Vikram Shah"]
+    assert _names(w, q="title:founder")[0] == ["Meera Iyer"]
+    assert _names(w, q="company:cto")[0] == []                                 # only that column is looked in
+    names, cols = _names(w, q="founder")
+    assert names == ["Meera Iyer"]
+    assert _names(w, q="founder", in_cols=[cols["Name"]["i"]])[0] == []
+    assert _names(w, q="https://www.linkedin.com/in/asha-rao")[0] == ["Asha Rao"]   # not read as a column
+
+
+def test_search_looks_inside_messages_and_stays_discreet(w):
+    rows = [["Name", "Company Name", "Message", "Sent on", "Status"],
+            ["Asha Rao", "Asha Foods Pvt Ltd", "The zeppelin study is ready, write to hidden.one@secret.example today.", "2026-01-05", "sent"],
+            ["Asha Rao", "Asha Foods Pvt Ltd", "A later note about your growth plans this year.", "2026-01-12", "sent"]]
+    w.upload(w.pm, name="list_a.xlsx", content=_workbook(sheet_a()))
+    w.upload(w.pm, name="outreach.xlsx", content=_workbook([("Outreach", rows)]))
+    build(w)
+    assert view(w, q="zeppelin")["total"] == 0                                 # only the latest message is a column; older ones need message text searched
+    found = view(w, q="zeppelin", messages=True)
+    assert found["total"] == 1 and "zeppelin" in found["rows"][0]["said"]
+    assert view(w, q="hidden.one@secret.example", messages=True)["total"] == 1
+    assert view(w, w.emp2, q="hidden.one@secret.example", messages=True)["total"] == 0
+    seen = view(w, w.emp2, q="zeppelin", messages=True)["rows"][0]["said"]
+    assert "hidden.one@" not in seen and "h•••@secret.example" in seen
+    base = f"/api/projects/{w.p1}/master"
+    assert w.pm.post(f"{base}/search", params={"view": "companies"}, json={"q": "zeppelin", "messages": True}).json()["total"] == 1
+
+
+def test_groups_of_conditions_quick_presence_repeats_and_find(w):
+    load(w)
+    build(w)
+    d, cols = describe(w)
+    i = lambda n: cols[n]["i"]
+    rule = lambda n, op, a="": {"col": i(n), "op": op, "a": a}
+    groups = [{"join": "and", "rules": [rule("Job title", "eq", "ceo")]},
+              {"join": "and", "rules": [rule("Company", "contains", "metals"), rule("Job title", "eq", "cto")]}]
+    assert _names(w, groups=groups, groups_join="or")[0] == ["Asha Rao", "Vikram Shah"]
+    assert _names(w, groups=groups, groups_join="and")[0] == []
+    has_mail = [{"col": i("Email"), "op": "cond", "conds": [{"op": "filled"}]}]
+    assert _names(w, w.emp2, filters=has_mail)[0] == ["Asha Rao", "Meera Iyer", "Rohan Das", "Vikram Shah"]
+    # asking what a hidden column holds is ignored for someone who may not see it
+    probe = [{"col": i("Email"), "op": "cond", "conds": [{"op": "starts", "a": "asha"}]}]
+    assert len(_names(w, w.emp2, filters=probe)[0]) == 5
+    assert len(_names(w, w.emp2, groups=[{"rules": [rule("Email", "repeated")]}])[0]) == 5
+    assert _names(w, filters=[{"col": i("Messages"), "op": "not_in", "values": ["0", ""]}])[0] == ["Asha Rao", "Neha Jain", "Vikram Shah"]
+    assert _names(w, filters=[{"col": i("Messages"), "op": "cond", "conds": [{"op": "unique"}]}])[0] == ["Asha Rao"]
+    base = f"/api/projects/{w.p1}/master"
+    where = w.pm.post(f"{base}/find", json={"find": "shah", "cols": [i("Name"), i("Company")]}).json()
+    assert where["total"] == 2 and len({p for p, _ in where["hits"]}) == 1 and sorted(c for _, c in where["hits"]) == [0, 1]
+    assert w.emp2.post(f"{base}/find", json={"find": "vikram@shahmetals.com", "cols": [i("Email")]}).json()["total"] == 0
+    assert w.outsider.post(f"{base}/find", json={"find": "a", "cols": []}).status_code == 404

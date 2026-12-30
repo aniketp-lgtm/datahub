@@ -727,3 +727,13 @@ table.vgrid td.act{box-shadow:inset 0 0 0 2px var(--accent)}
 table.vfields th,table.vfields td{padding:6px 8px;vertical-align:top;word-break:break-word}
 table.vfields th{width:38%;font-size:12.5px;color:var(--muted);text-align:left}
 @media (max-width:900px){.vside{position:fixed;inset:0;width:auto;max-width:none;max-height:none;z-index:35;background:var(--surface);border:0}}
+.sbox{position:relative;flex:1 1 280px}
+.sbox input{width:100%}
+.ssug{position:absolute;left:0;right:0;top:100%;z-index:12;padding:6px;margin-top:4px;box-shadow:var(--shadow-pop);max-height:300px;overflow:auto}
+.ssug button{display:flex;justify-content:space-between;gap:12px;width:100%;background:none;border:0;padding:7px 10px;border-radius:var(--r);cursor:pointer;font:inherit;font-size:13.5px;color:var(--text);height:auto;text-align:left}
+.ssug button:hover,.ssug button[aria-selected="true"]{background:var(--accent-soft)}
+.spop{position:absolute;right:0;z-index:12;gap:10px;width:300px;max-width:calc(100vw - 48px);max-height:70vh;overflow:auto;box-shadow:var(--shadow-pop)}
+.matched{border-color:var(--accent);box-shadow:inset 3px 0 0 var(--accent)}
+fieldset.card{margin:0;border:1px solid var(--line)}
+button.chip{cursor:pointer}
+@media (max-width:640px){.spop{position:fixed;left:12px;right:12px;top:12vh;width:auto;max-width:none}}

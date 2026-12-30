@@ -4,7 +4,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api } from "./api";
 import type { useSelection } from "./Selection";
 
-export type Row = { row: number; cells: string[]; hits: number[] };
+export type Row = { row: number; cells: string[]; hits: number[]; said?: string };
 export type GridCol = { i: number; name: string; group: string };
 export type Layout = {
   shown: string[] | null;            // the chosen columns (null: the usual ones)

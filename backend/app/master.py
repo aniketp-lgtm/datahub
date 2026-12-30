@@ -826,6 +826,22 @@ def entry(m: MasterSheet, view: str = "people") -> dict:
     return _entries[key]
 
 
+def talk(m: MasterSheet, table: dict) -> list[list[str]] | None:
+    """For each row of the people or companies view, its messages, replies and notes (for searching)."""
+    name = table["sheet"].name
+    if name not in ("Master", VIEWS["companies"]):
+        return None
+    at = next((c["i"] for c in table["columns"] if c["name"] == "ID"), None)
+    if at is None:
+        return None
+    messages, members = m.messages, m.company_members if name != "Master" else None
+    out = []
+    for _, cells in table["sheet"].rows:
+        people = [cells[at]] if members is None else members.get(cells[at], [])
+        out.append([x[k] for p in people for x in messages.get(p, []) for k in ("message", "reply", "note") if x.get(k)])
+    return out
+
+
 def _hand_back_memory() -> None:
     """Returns freed memory to the system after building a big table (the free host has little of it)."""
     try:

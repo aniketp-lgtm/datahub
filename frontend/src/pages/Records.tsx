@@ -4,7 +4,10 @@ import { api } from "../api";
 import { Status, useApp, useLoad } from "../ctx";
 import ColumnMenu from "../ColumnMenu";
 import SavedViews, { ViewState } from "../SavedViews";
-import { ColType, describe, Filter, Sort } from "../filters";
+import { ColType, describe, describeGroups, Filter, Group, Sort } from "../filters";
+import FilterBuilder from "../FilterBuilder";
+import FindBar from "../FindBar";
+import SearchBar, { Search, searched } from "../SearchBar";
 import { Action, ContextMenu, copySelection, request, SelectionBar, useFigures, useSelection } from "../Selection";
 import Grid, { fitWidth, GridCol, MAX_TOP, PLAIN, Row, useLayout, useRows } from "../Grid";
 
@@ -15,9 +18,10 @@ export type Info = {
 };
 const WIDE = window.matchMedia("(min-width:701px)");  // selecting is for computers; on a phone a tap opens the record
 const ZOOMS = [0.75, 0.9, 1, 1.1, 1.25, 1.5];
+const NO_SEARCH: Search = { q: "", match: "all", exclude: "", inCols: [], messages: true };
 const SHORTCUTS: [string, string][] = [["Move", "Arrow keys, Page Up / Down, Home / End"], ["Jump to the edge", "Ctrl or ⌘ + arrows, Home, End"],
   ["Extend the selection", "Shift + any of the above, or Shift + click"], ["Add to the selection", "Ctrl or ⌘ + click"], ["Select column / row", "Ctrl + Space / Shift + Space"],
-  ["Select everything", "Ctrl or ⌘ + A"], ["Copy inside DataHub", "Ctrl or ⌘ + C"], ["Open the record", "Enter"], ["Hide selected columns", "Ctrl or ⌘ + Alt + 0"],
+  ["Select everything", "Ctrl or ⌘ + A"], ["Find in table", "Ctrl or ⌘ + F, then Enter / Shift + Enter"], ["Copy inside DataHub", "Ctrl or ⌘ + C"], ["Open the record", "Enter"], ["Hide selected columns", "Ctrl or ⌘ + Alt + 0"],
   ["Show all columns", "Ctrl or ⌘ + Shift + 0"], ["Full screen", "Ctrl or ⌘ + Shift + F"], ["Close, clear", "Esc"]];
 const escapeRe = (t: string) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
@@ -49,8 +53,13 @@ export function RecordsPanel({ projectId, projects = "", mode, view = "people", 
   const [thread, setThread] = useState<Thread | null>(null);
   const [people, setPeople] = useState<{ id: string; name: string; title: string; messages: string; replies: string; status: string }[] | null>(null);
   const d = info.data;
-  const [q, setQ] = useState("");
-  const [sent, setSent] = useState("");
+  const [search, setSearch] = useState<Search>(NO_SEARCH);
+  const [sent, setSent] = useState<Search>(NO_SEARCH);    // the search as last sent: a moment after the typing stops
+  const [groups, setGroups] = useState<Group[]>([]);
+  const [groupsJoin, setGroupsJoin] = useState<"and" | "or">("and");
+  const [building, setBuilding] = useState(false);
+  const [finding, setFinding] = useState(false);
+  const [findText, setFindText] = useState("");
   const [filters, setFilters] = useState<Filter[]>([]);
   const [menu, setMenu] = useState<{ col: number; anchor: DOMRect | null } | null>(null);
   const [sorts, setSorts] = useState<Sort[]>([]);
@@ -60,9 +69,15 @@ export function RecordsPanel({ projectId, projects = "", mode, view = "people", 
   const [full, setFull] = useState(false);
   const [keys, setKeys] = useState(false);
 
-  useEffect(() => { const t = setTimeout(() => setSent(q), 250); return () => clearTimeout(t); }, [q]);
-  useEffect(() => { setFilters([]); setSorts([]); setMenu(null); setQ(""); setSent(""); }, [d?.file?.id, view]);
-  const query = d?.file ? JSON.stringify({ file_id: master ? null : d.file.id, q: sent, sorts, filters }) : "";
+  useEffect(() => { const t = setTimeout(() => setSent(search), 250); return () => clearTimeout(t); }, [search]);
+  useEffect(() => { setFilters([]); setSorts([]); setMenu(null); setSearch(NO_SEARCH); setSent(NO_SEARCH); setGroups([]); setFinding(false); setFindText(""); }, [d?.file?.id, view]);
+  useEffect(() => {   // the browser's own find cannot see rows that are not drawn, so this one takes its place
+    const press = (e: KeyboardEvent) => { if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "f") { e.preventDefault(); setFinding(true); document.querySelector<HTMLInputElement>('[aria-label="Find in table"]')?.select(); } };
+    window.addEventListener("keydown", press);
+    return () => window.removeEventListener("keydown", press);
+  }, []);
+  const query = d?.file ? JSON.stringify({ file_id: master ? null : d.file.id, q: sent.q, match: sent.match, exclude: sent.exclude, in_cols: sent.inCols,
+    messages: master && sent.messages, sorts, filters, groups, groups_join: groupsJoin }) : "";
   const rows = useRows(`${base}/search${vq ? `?${vq}` : ""}`, query, toast);
   useEffect(() => { setOpenPos(null); }, [query]);
   useEffect(() => {
@@ -92,7 +107,7 @@ export function RecordsPanel({ projectId, projects = "", mode, view = "people", 
   const [ids, setIds] = useState<number[]>([]);
   useEffect(() => { if (shownIds.current.join() !== ids.join()) setIds(shownIds.current); });
   const sel = useSelection(ids, rows.total, query, `${base}|${vq}|${d?.file?.id ?? ""}|${ids.join()}`);
-  const scope = { file_id: master ? null : d?.file?.id ?? null, q: sent, filters, sorts };
+  const scope = query ? JSON.parse(query) : {};
   const selectUrl = `${base}/select${vq ? `?${vq}` : ""}`;
   const selected = wide && sel.any ? { ...scope, ...request(sel.picked, ids) } : null;
   const figures = useFigures(selectUrl, sel.dragging ? null : selected);
@@ -124,11 +139,14 @@ export function RecordsPanel({ projectId, projects = "", mode, view = "people", 
   shownIds.current = visible.map((c) => c.i);
   const byIndex = (i: number) => cols.find((c) => c.i === i)!;
   const typeOf = (c: Col): ColType => c.type ?? (c.kind === "number" || c.kind === "date" ? c.kind : "text");
-  const words = sent.split(/\s+/).filter(Boolean);
+  const usableCols = cols.filter((c) => d.can_reveal || !c.sensitive);
+  const wanted = searched(sent, usableCols.filter((c) => !c.activity));
+  const words = [...wanted.any, ...(findText ? [findText] : [])];
   const wordsFor = (i: number) => {
+    const words_ = [...words, ...(wanted.by.get(i) ?? [])];
     const f = filters.find((x) => x.col === i);
     const extra = f?.op === "cond" ? f.conds.filter((c) => c.op === "contains" && typeOf(byIndex(i)) === "text").map((c) => c.a.trim()).filter(Boolean) : [];
-    return extra.length ? [...words, ...extra] : words;
+    return extra.length ? [...words_, ...extra] : words_;
   };
   const apply = (col: number, f: Filter | null) => setFilters((all) => [...all.filter((x) => x.col !== col), ...(f ? [f] : [])]);
   const sortColumn = (col: number, dir: "asc" | "desc" | null, add: boolean) => {
@@ -157,19 +175,42 @@ export function RecordsPanel({ projectId, projects = "", mode, view = "people", 
     sel.clear();
   };
   // saved views keep columns by name, so they still fit after the sheet changes
+  const change_ = (c: Partial<Search>) => setSearch((s) => ({ ...s, ...c }));
   const state = (): ViewState => ({
-    q, frozen: layout.pins[layout.pins.length - 1] ?? null, pins: layout.pins, top: layout.top, columns: layout.shown || layout.order.length ? ordered.map((c) => c.name) : null,
+    q: search.q, match: search.match, exclude: search.exclude, inCols: search.inCols.map((i) => byIndex(i).name), messages: search.messages,
+    frozen: layout.pins[layout.pins.length - 1] ?? null, pins: layout.pins, top: layout.top, columns: layout.shown || layout.order.length ? ordered.map((c) => c.name) : null,
     filters: filters.map((f) => ({ ...f, col: byIndex(f.col).name })), sorts: sorts.map((x) => ({ col: byIndex(x.col).name, dir: x.dir })),
+    groups: groups.map((g) => ({ ...g, rules: g.rules.map((r) => ({ ...r, col: byIndex(r.col).name })) })), groupsJoin,
   });
   const openView = (v: ViewState) => {
-    const at = (name: string) => cols.find((c) => c.name === name && (d.can_reveal || !c.sensitive))?.i;
+    const at = (name: string) => usableCols.find((c) => c.name === name)?.i;
     const known = <T extends { col: string }>(list: T[]) => list.flatMap((x) => (at(x.col) === undefined ? [] : [{ ...x, col: at(x.col)! }]));
     setFilters(known(v.filters ?? []) as Filter[]);
     setSorts(known(v.sorts ?? []) as Sort[]);
+    setGroups((v.groups ?? []).map((g) => ({ join: g.join, rules: known(g.rules) })).filter((g) => g.rules.length) as Group[]);
+    setGroupsJoin(v.groupsJoin ?? "and");
     change({ shown: v.columns ?? null, order: v.columns ?? [], pins: v.pins ?? (v.frozen ? [v.frozen] : []), top: v.top ?? 0 });
-    setQ(v.q ?? ""); setSent(v.q ?? "");
+    const next = { q: v.q ?? "", match: v.match ?? "all", exclude: v.exclude ?? "", inCols: (v.inCols ?? []).flatMap((n) => at(n) ?? []), messages: v.messages ?? true };
+    setSearch(next); setSent(next);
   };
-  const reset = () => { setFilters([]); setSorts([]); };
+  const clearSearch = () => { setSearch((s) => ({ ...NO_SEARCH, messages: s.messages })); setSent((s) => ({ ...NO_SEARCH, messages: s.messages })); };
+  const reset = () => { setFilters([]); setSorts([]); setGroups([]); clearSearch(); };
+  const searching = !!(search.q || search.exclude || search.inCols.length || search.match !== "all");
+
+  // one-click filters, offered when the table has the column
+  const named = (...names_: string[]) => names_.map((n) => usableCols.concat(cols).find((c) => c.name === n)).find(Boolean);
+  const presets = ([
+    ["Has email", named("Email"), "filled"], ["Has phone", named("Phone"), "filled"], ["Has LinkedIn", named("LinkedIn (person)", "LinkedIn (company)"), "filled"],
+    ["Has replied", named("Replies", "Replied"), "replied"], ["No message yet", named("Messages"), "silent"],
+  ] as const).flatMap(([label, col, kind]) => {
+    if (!col) return [];
+    const f: Filter = kind === "filled" ? { col: col.i, op: "cond", join: "and", conds: [{ op: "filled", a: "", b: "" }] }
+      : { col: col.i, op: kind === "replied" ? "not_in" : "in", values: ["0", ""] };
+    const on = JSON.stringify(filters.find((x) => x.col === col.i)) === JSON.stringify(f);
+    return [{ label, on, run: () => apply(col.i, on ? null : f) }];
+  });
+  const pickers = ([["Latest status", named("Latest status", "Engagement")], ["Completeness", named("Completeness %")], ["From project", projects ? named("From project") : undefined], ["Last message date", named("Latest message date")]] as const)
+    .flatMap(([label, col]) => (col && (d.can_reveal || !col.sensitive) ? [{ label, col: col.i }] : []));
   const openRecord = (pos: number) => { setOpenPos(pos); if (wide) sel.goto({ r: pos, c: sel.active?.c ?? 0 }); };
   const step = (by: number) => openPos !== null && openRecord(Math.max(0, Math.min(rows.total - 1, openPos + by)));
 
@@ -253,6 +294,7 @@ export function RecordsPanel({ projectId, projects = "", mode, view = "people", 
     const elsewhere = firstCol ? r.hits.filter((h) => !visible.some((v) => v.i === h)) : [];
     return <>
       {r.cells[c.i] ? <Hl text={r.cells[c.i]} words={wordsFor(c.i)} /> : <span className="small">—</span>}
+      {firstCol && r.said && <span className="small" title={r.said}> · message: <Hl text={r.said} words={words} /></span>}
       {elsewhere.length > 0 && <span className="small"> · also in {elsewhere.map((h) => byIndex(h).name).join(", ")}</span>}
     </>;
   };
@@ -286,7 +328,8 @@ export function RecordsPanel({ projectId, projects = "", mode, view = "people", 
         <>
           <div className="card pad stack" style={{ gap: 10 }}>
             <div className="row" style={{ flexWrap: "wrap" }}>
-              <input type="search" style={{ flex: "1 1 280px" }} aria-label="Search all columns" placeholder="Search every column… (every word must match)" value={q} onChange={(e) => setQ(e.target.value)} />
+              <SearchBar user={me.id} search={search} change={change_} cols={usableCols.filter((c) => !c.activity)} hasMessages={master && (view === "people" || view === "companies") && !!d.master?.messages}
+                valuesUrl={`${base}/values${vq ? `?${vq}` : ""}`} fileId={master ? null : d.file.id} />
               <select aria-label="Filter or sort a column" value="" onChange={(e) => e.target.value !== "" && setMenu({ col: Number(e.target.value), anchor: e.target.getBoundingClientRect() })}>
                 <option value="">Filter or sort a column…</option>
                 <optgroup label={`Columns of ${d.tab}`}>
@@ -298,6 +341,7 @@ export function RecordsPanel({ projectId, projects = "", mode, view = "people", 
                   </optgroup>
                 ))}
               </select>
+              <button type="button" className="btn" onClick={() => setBuilding(true)}>AND / OR filters</button>
               <details style={{ position: "relative" }}>
                 <summary className="btn">Columns</summary>
                 <div className="card pad stack" style={{ position: "absolute", right: 0, zIndex: 5, gap: 4, maxHeight: 320, overflow: "auto", minWidth: 220, boxShadow: "var(--shadow-pop)" }}>
@@ -311,8 +355,27 @@ export function RecordsPanel({ projectId, projects = "", mode, view = "people", 
               </details>
             </div>
             {!projects && <SavedViews projectId={d.project.id} scope={master ? view : "records"} current={state} onOpen={openView} />}
-            {(filters.length > 0 || sorts.length > 0) && (
+            {(presets.length > 0 || pickers.length > 0) && (
+              <div className="row" style={{ flexWrap: "wrap", gap: 6 }} role="group" aria-label="Quick filters">
+                <span className="small">Quick filters:</span>
+                {presets.map((x) => <button key={x.label} type="button" className={`chip${x.on ? " on" : ""}`} aria-pressed={x.on} onClick={x.run}>{x.label}</button>)}
+                {pickers.map((x) => <button key={x.label} type="button" className={`chip${filtered.has(x.col) ? " on" : ""}`} onClick={(e) => setMenu({ col: x.col, anchor: e.currentTarget.getBoundingClientRect() })}>{x.label} ▾</button>)}
+              </div>
+            )}
+            {(filters.length > 0 || sorts.length > 0 || groups.length > 0 || searching) && (
               <div className="row" style={{ flexWrap: "wrap", gap: 6 }}>
+                {([["Search", search.q, () => change_({ q: "" })], ["Without", search.exclude, () => change_({ exclude: "" })],
+                  ["Only in", search.inCols.map((i) => byIndex(i).name).join(", "), () => change_({ inCols: [] })],
+                  ["Match", search.match === "any" ? "any word" : search.match === "phrase" ? "exact phrase" : "", () => change_({ match: "all" })]] as const)
+                  .filter((x) => x[1]).map(([label, text, remove]) => (
+                    <span key={label} className="chip on cm-chip"><span>{label}: {text}</span><button type="button" className="linkish" aria-label={`Remove ${label}`} onClick={remove}>×</button></span>
+                  ))}
+                {groups.length > 0 && (
+                  <span className="chip on cm-chip">
+                    <button type="button" className="linkish" onClick={() => setBuilding(true)}>{describeGroups(groups, groupsJoin, (i) => ({ name: byIndex(i).name, type: typeOf(byIndex(i)) }))}</button>
+                    <button type="button" className="linkish" aria-label="Remove conditions" onClick={() => setGroups([])}>×</button>
+                  </span>
+                )}
                 {filters.map((f) => (
                   <span key={f.col} className="chip on cm-chip">
                     <button type="button" className="linkish" onClick={(e) => setMenu({ col: f.col, anchor: e.currentTarget.getBoundingClientRect() })}>{describe(f, byIndex(f.col).name, typeOf(byIndex(f.col)))}</button>
@@ -333,12 +396,13 @@ export function RecordsPanel({ projectId, projects = "", mode, view = "people", 
 
           <div className={`card sheetview${full ? " full" : ""}`}>
             <div className="row between vtools">
-              <strong>{filters.length > 0 || sent ? `${total.toLocaleString()} of ${d.total.toLocaleString()} records` : `${total.toLocaleString()} ${total === 1 ? "record" : "records"}`}{rows.busy && <span className="small"> · loading…</span>}</strong>
+              <strong>{filters.length > 0 || groups.length > 0 || sent.q || sent.exclude ? `${total.toLocaleString()} of ${d.total.toLocaleString()} records` : `${total.toLocaleString()} ${total === 1 ? "record" : "records"}`}{rows.busy && <span className="small"> · loading…</span>}</strong>
               <div className="row" style={{ flexWrap: "wrap", gap: 6 }}>
                 {hiddenCount > 0 && <button type="button" className="btn sm" onClick={showAll}>Show {hiddenCount} hidden {hiddenCount === 1 ? "column" : "columns"}</button>}
                 <div className="seg" role="group" aria-label="Row spacing">
                   {(["compact", "comfortable"] as const).map((x) => <button key={x} type="button" className={layout.density === x ? "on" : ""} onClick={() => change({ density: x })}>{x === "compact" ? "Compact" : "Comfortable"}</button>)}
                 </div>
+                <button type="button" className="btn sm" onClick={() => setFinding(true)}>Find</button>
                 <label className="row small" style={{ gap: 6, margin: 0 }}><input type="checkbox" checked={layout.wrap} onChange={(e) => change({ wrap: e.target.checked })} />Wrap text</label>
                 <select aria-label="Zoom" value={layout.zoom} onChange={(e) => change({ zoom: Number(e.target.value) })}>
                   {ZOOMS.map((x) => <option key={x} value={x}>{Math.round(x * 100)}%</option>)}
@@ -359,6 +423,8 @@ export function RecordsPanel({ projectId, projects = "", mode, view = "people", 
                 ))}
               </div>
             )}
+            {finding && <FindBar url={`${base}/find${vq ? `?${vq}` : ""}`} query={query} cols={ids} onText={setFindText}
+              go={(r, c) => { sel.goto({ r, c }); setTimeout(() => document.querySelector("table.vgrid td.act")?.scrollIntoView({ block: "center", inline: "nearest" }), 80); }} onClose={() => { setFinding(false); setFindText(""); }} />}
             {keys && <div className="vbar vkeys">{SHORTCUTS.map(([a, b]) => <div key={a} className="small"><strong>{a}</strong> {b}</div>)}</div>}
             {wide && <div className="small selhint">Click or drag to select. Right-click for actions. Double-click or Enter opens a record. Drag a selected column heading to move it.</div>}
             <div className="vbody">
@@ -397,10 +463,10 @@ export function RecordsPanel({ projectId, projects = "", mode, view = "people", 
                       <div className="stack" style={{ gap: 8 }}>
                         <strong>{view === "messages" ? "Whole conversation: " : ""}{thread.messages.length} {thread.messages.length === 1 ? "message" : "messages"}</strong>
                         {thread.messages.map((m, i) => (
-                          <div key={i} className="card pad" style={{ padding: "8px 12px" }}>
+                          <div key={i} className={`card pad${words.some((w) => `${m.message} ${m.reply ?? ""} ${m.note ?? ""}`.toLowerCase().includes(w.toLowerCase())) ? " matched" : ""}`} style={{ padding: "8px 12px" }}>
                             <div className="small">{[m.stage, m.date || "no date", m.status, m.note && `connection: ${m.note}`, `${m.file} › ${m.tab} #${m.row}`, m.also?.length ? `also in ${m.also.join(", ")}` : ""].filter(Boolean).join(" · ")}</div>
-                            <div style={{ whiteSpace: "pre-wrap", wordBreak: "break-word" }}>{m.message || (m.reply ? "" : <span className="small">(no text)</span>)}</div>
-                            {m.reply && <div style={{ whiteSpace: "pre-wrap", wordBreak: "break-word", marginTop: 6, paddingLeft: 10, borderLeft: "3px solid var(--accent)" }}><span className="small">Reply</span><br />{m.reply}</div>}
+                            <div style={{ whiteSpace: "pre-wrap", wordBreak: "break-word" }}>{m.message ? <Hl text={m.message} words={words} /> : m.reply ? "" : <span className="small">(no text)</span>}</div>
+                            {m.reply && <div style={{ whiteSpace: "pre-wrap", wordBreak: "break-word", marginTop: 6, paddingLeft: 10, borderLeft: "3px solid var(--accent)" }}><span className="small">Reply</span><br /><Hl text={m.reply} words={words} /></div>}
                           </div>
                         ))}
                         <div className="small">Made from: {thread.sources.map((s) => `${s[0]} › ${s[1]} #${s[2]}`).join(" · ")}</div>
@@ -418,10 +484,13 @@ export function RecordsPanel({ projectId, projects = "", mode, view = "people", 
       {menu && byIndex(menu.col) && (
         <ColumnMenu key={menu.col} col={{ i: menu.col, name: byIndex(menu.col).name, type: typeOf(byIndex(menu.col)) }} anchor={menu.anchor}
           filter={filters.find((f) => f.col === menu.col)} sorts={sorts} frozen={layout.pins.includes(byIndex(menu.col).name)} canValues={!!d.can_reveal || !byIndex(menu.col).sensitive}
-          url={`${base}/values${vq ? `?${vq}` : ""}`} body={{ file_id: master ? null : d.file?.id ?? null, q: sent, filters }}
+          url={`${base}/values${vq ? `?${vq}` : ""}`} body={scope}
           onApply={(f) => apply(menu.col, f)} onSort={(dir, add) => sortColumn(menu.col, dir, add)}
           onHide={() => hide([menu.col])} onFreeze={() => pin(menu.col)} onClose={() => setMenu(null)} />
       )}
+
+      {building && <FilterBuilder cols={cols.map((c) => ({ i: c.i, name: c.name, type: typeOf(c), presenceOnly: !d.can_reveal && c.sensitive }))}
+        groups={groups} join={groupsJoin} onApply={(g, j) => { setGroups(g); setGroupsJoin(j); }} onClose={() => setBuilding(false)} />}
 
       {ctx && <ContextMenu x={ctx.x} y={ctx.y} actions={actions()} onClose={() => setCtx(null)} />}
 

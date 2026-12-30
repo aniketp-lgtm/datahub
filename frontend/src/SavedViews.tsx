@@ -1,7 +1,8 @@
 import { useApp, useLoad } from "./ctx";
 import { api } from "./api";
 
-export type ViewState = { q: string; frozen: string | null; columns: string[] | null; pins?: string[]; top?: number; filters: any[]; sorts: { col: string; dir: string }[] };
+export type ViewState = { q: string; frozen: string | null; columns: string[] | null; pins?: string[]; top?: number;
+  match?: "all" | "any" | "phrase"; exclude?: string; inCols?: string[]; messages?: boolean; groups?: { join: "and" | "or"; rules: any[] }[]; groupsJoin?: "and" | "or"; filters: any[]; sorts: { col: string; dir: string }[] };
 type View = { name: string; state: ViewState };
 
 /** A person's own named sets of filters, sorts and columns for one table. */

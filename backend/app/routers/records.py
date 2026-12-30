@@ -42,6 +42,15 @@ class SortIn(BaseModel):
     dir: str = Field(default="asc", pattern="^(asc|desc)$")
 
 
+class RuleIn(CondIn):
+    col: int
+
+
+class GroupIn(BaseModel):
+    join: str = Field(default="and", pattern="^(and|or)$")
+    rules: list[RuleIn] = Field(default_factory=list, max_length=10)
+
+
 class SearchIn(BaseModel):
     file_id: uuid.UUID | None = None
     q: str = Field(default="", max_length=200)
@@ -50,6 +59,15 @@ class SearchIn(BaseModel):
     sorts: list[SortIn] = Field(default_factory=list, max_length=5)
     offset: int = Field(default=0, ge=0)
     limit: int = Field(default=50, ge=1, le=100)
+    match: str = Field(default="all", pattern="^(all|any|phrase)$")
+    exclude: str = Field(default="", max_length=200)
+    in_cols: list[int] = Field(default_factory=list, max_length=250)   # search only these columns
+    messages: bool = False                                             # search message and reply text too
+    groups: list[GroupIn] = Field(default_factory=list, max_length=8)
+    groups_join: str = Field(default="and", pattern="^(and|or)$")
+
+    def extra(self) -> dict:
+        return self.model_dump(include={"match", "exclude", "in_cols", "messages", "groups", "groups_join"})
 
 
 class ValuesIn(SearchIn):
@@ -66,6 +84,11 @@ class BlockIn(BaseModel):
     cols: list[int] = Field(default_factory=list, max_length=250)
 
 
+class FindIn(SearchIn):
+    find: str = Field(max_length=200)
+    cols: list[int] = Field(default_factory=list, max_length=250)    # the columns on screen, in order
+
+
 class SelectIn(SearchIn):
     cols: list[int] = Field(default_factory=list, max_length=250)    # whole columns, over every filtered record
     blocks: list[BlockIn] = Field(default_factory=list, max_length=60)
@@ -77,7 +100,7 @@ def selected(db: Session, user: User, entry: dict, body: SelectIn, reveal: bool,
     """Figures for a selection. With `copy_text` also the text for DataHub's own clipboard (logged)."""
     out = lib.selection(entry, body.q, [x.model_dump() for x in body.filters],
                         [x.model_dump() for x in body.sorts] or ([body.sort.model_dump()] if body.sort else []),
-                        body.cols, [x.model_dump() for x in body.blocks], body.order, reveal, body.copy_text)
+                        body.cols, [x.model_dump() for x in body.blocks], body.order, reveal, body.copy_text, body.extra())
     if body.copy_text and (out.get("rows", 0) > COPY_ROWS or out.get("cells", 0) > COPY_CELLS):
         raise HTTPException(400, f"That is too much to copy at once. Copy at most {COPY_ROWS:,} rows.")
     if body.copy_text and out.get("text"):
@@ -157,7 +180,7 @@ def run_search(project_id: uuid.UUID, body: SearchIn, user: User = Depends(curre
     if f is None or entry["sheet"] is None:
         return {"total": 0, "rows": []}
     return lib.search(entry, body.q, [x.model_dump() for x in body.filters], body.sort.model_dump() if body.sort else None,
-                      body.offset, body.limit, perm.can_upload(db, user, project), [x.model_dump() for x in body.sorts])
+                      body.offset, body.limit, perm.can_upload(db, user, project), [x.model_dump() for x in body.sorts], body.extra())
 
 
 @router.post("/projects/{project_id}/records/values")
@@ -167,7 +190,17 @@ def column_values(project_id: uuid.UUID, body: ValuesIn, user: User = Depends(cu
     if f is None:
         return {"values": [], "distinct": 0}
     return lib.values(entry, body.q, [x.model_dump() for x in body.filters], body.col, body.find,
-                      perm.can_upload(db, user, project))
+                      perm.can_upload(db, user, project), body.extra())
+
+
+@router.post("/projects/{project_id}/records/find")
+def find_cells(project_id: uuid.UUID, body: FindIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    project = perm.get_project(db, user, project_id)
+    _, f, entry, _ = _entry(db, project.id, body.file_id)
+    if f is None:
+        return {"total": 0, "hits": []}
+    return lib.find(entry, body.q, [x.model_dump() for x in body.filters], [x.model_dump() for x in body.sorts], body.cols,
+                    body.find, perm.can_upload(db, user, project), body.extra())
 
 
 @router.post("/projects/{project_id}/records/select")

@@ -1,7 +1,7 @@
 """Search the main list of a project's spreadsheet: reading it, describing its columns, filtering and sorting."""
 import re
 import threading
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from datetime import date, datetime, timedelta, timezone
 
 from . import sheetutil as cm
@@ -266,7 +266,9 @@ def visible(entry: dict, reveal: bool) -> dict:
     if reveal or entry["sheet"] is None:
         return entry
     if "masked" not in entry:
-        entry["masked"] = _masked(entry)
+        hidden = _masked(entry)
+        hidden["masked"] = hidden     # asking again changes nothing
+        entry["masked"] = hidden
     return entry["masked"]
 
 
@@ -308,7 +310,7 @@ def _masked(entry: dict) -> dict:
         if "values" in col and not col["sensitive"]:
             col["values"] = sorted({hide_contacts(x) for x in col["values"]}, key=str.casefold)
         columns.append(col)
-    return {**{k: v for k, v in entry.items() if k not in ("types", "dates", "masked")},
+    return {**{k: v for k, v in entry.items() if k not in ("types", "dates", "masked", "talk", "talk_text")},
             "sheet": Sheet(sheet.name, sheet.headers, rows, sheet.groups), "columns": columns, "virtual": virtual,
             "nums": {i: n for i, n in entry["nums"].items() if i not in changed}}
 
@@ -404,6 +406,10 @@ def _date_span(op: str, a: str, b: str):
 def _condition(entry: dict, c: dict, cond: dict):
     """One condition as a test on a row number, or None when it is not filled in yet."""
     op, a, b = cond.get("op", ""), str(cond.get("a", "")).strip(), str(cond.get("b", "")).strip()
+    if op in ("repeated", "unique"):   # the value is in other rows too, or in this one only
+        texts = [norm(_text(entry, x, c)) for x in range(len(entry["sheet"].rows))]
+        seen = Counter(t for t in texts if t)
+        return lambda i: bool(texts[i]) and (seen[texts[i]] > 1) == (op == "repeated")
     if op == "empty":
         return lambda i: not _text(entry, i, c)
     if op == "filled":
@@ -494,20 +500,153 @@ def _matches(entry: dict, idx: int, c: dict, f: dict) -> bool:
     return True
 
 
-def _kept(entry: dict, q: str, filters: list[dict], usable: list[dict]) -> tuple[list[int], list[str]]:
+# ---------------- the search box: words, "phrases", -words to leave out, column:value ----------------
+
+_TERM = re.compile(r'''(-)?(?:([A-Za-z_][\w-]*):)?(?:"([^"]*)"?|(\S+))''')
+_ALIASES = {"city": "location", "title": "jobtitle", "designation": "jobtitle", "role": "jobtitle", "project": "fromproject",
+            "status": "lateststatus"}
+
+
+def _plain_name(name: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", name.casefold())
+
+
+def _column_named(columns: list[dict], prefix: str) -> dict | None:
+    want = _plain_name(prefix)
+    for name in (want, _ALIASES.get(want)):
+        if not name:
+            continue
+        for test in (str.__eq__, str.startswith):
+            found = next((c for c in columns if test(_plain_name(c["name"]), name)), None)
+            if found:
+                return found
+    return None
+
+
+def _terms(q: str, exclude: str, match: str, columns: list[dict]) -> tuple[list, list]:
+    """What is looked for and what must be absent: (column or None, text) pairs."""
+    wanted: list[tuple[dict | None, str]] = []
+    unwanted: list[tuple[dict | None, str]] = [(None, norm(w)) for w in exclude.split() if norm(w)]
+    if match == "phrase":
+        if norm(q):
+            wanted.append((None, norm(q)))
+        return wanted, unwanted
+    for minus, prefix, quoted, word in _TERM.findall(q):
+        value, column = quoted or word, None
+        if prefix:
+            column = None if value.startswith("//") else _column_named(columns, prefix)
+            if column is None:          # not a column (a web address, say): the whole thing is the word
+                value = f"{prefix}:{value}"
+        if norm(value):
+            (unwanted if minus else wanted).append((column, norm(value)))
+    return wanted, unwanted
+
+
+def _search_test(entry: dict, q: str, usable: list[dict], extra: dict):
+    """The search box as a test on a row position, and what it looks for. None when nothing is searched."""
     own = [c for c in usable if not c.get("activity")]
-    words = [norm(w) for w in q.split() if w.strip()]
+    wanted, unwanted = _terms(q, extra.get("exclude") or "", extra.get("match") or "all", own)
+    if not wanted and not unwanted:
+        return None, []
+    only = set(extra.get("in_cols") or [])
+    looked_in = [c for c in own if c["i"] in only] if only else own
+    talk = _talk_text(entry) if extra.get("messages") and not only else None
+    rows = entry["sheet"].rows
+    need = any if extra.get("match") == "any" else all
+
+    def test(idx: int) -> bool:
+        cells = rows[idx][1]
+        text = None
+
+        def found(term) -> bool:
+            nonlocal text
+            column, word = term
+            if column is not None:
+                return word in norm(cells[column["i"]])
+            if text is None:
+                text = norm(" \u00a6 ".join(cells[c["i"]] for c in looked_in))
+            return word in text or (talk is not None and word in talk[idx])
+
+        return (not wanted or need(found(t) for t in wanted)) and not any(found(t) for t in unwanted)
+
+    return test, wanted
+
+
+def _talk_text(entry: dict) -> list[str] | None:
+    """Each row's messages and replies as one searchable text, when the table has them."""
+    if entry.get("talk") is None:
+        return None
+    if "talk_text" not in entry:
+        entry["talk_text"] = [norm(" \u00a6 ".join(said)) if said else "" for said in entry["talk"]]
+    return entry["talk_text"]
+
+
+PRESENCE = {"empty", "filled"}
+
+
+def _presence_only(f: dict) -> bool:
+    return f.get("op") == "cond" and bool(f.get("conds")) and all(x.get("op") in PRESENCE for x in f["conds"])
+
+
+def _kept(entry: dict, q: str, filters: list[dict], usable: list[dict], extra: dict | None = None) -> tuple[list[int], list]:
+    """The rows the search, the column filters and the groups of conditions leave, and what was searched for."""
+    extra = extra or {}
     by_index = {c["i"]: c for c in usable}
-    tests = [t for f in filters if (c := by_index.get(f.get("col"))) is not None and (t := _filter(entry, c, f)) is not None]
-    keep = []
-    for idx, (_, cells) in enumerate(entry["sheet"].rows):
-        if words:
-            text = norm(" ".join(cells[c["i"]] for c in own))
-            if not all(w in text for w in words):
-                continue
-        if all(t(idx) for t in tests):
-            keep.append(idx)
-    return keep, words
+    every = {c["i"]: c for c in entry["columns"]}
+    # whether a hidden column (a phone number, say) has anything in it may be asked; what is in it may not
+    column = lambda i, presence: by_index.get(i) or (every.get(i) if presence else None)
+    tests = [t for f in filters if (c := column(f.get("col"), _presence_only(f))) is not None
+             and (t := _filter(entry, c, f)) is not None]
+    groups = []
+    for g in extra.get("groups") or []:
+        rules = [t for r in g.get("rules", []) if (c := column(r.get("col"), r.get("op") in PRESENCE)) is not None
+                 and (t := _condition(entry, c, r)) is not None]
+        if rules:
+            groups.append((any if g.get("join") == "or" else all, rules))
+    if groups:
+        combine = any if extra.get("groups_join") == "or" else all
+        tests.append(lambda i: combine(inner(t(i) for t in rules) for inner, rules in groups))
+    search_test, wanted = _search_test(entry, q, usable, extra)
+    if search_test is not None:
+        tests.insert(0, search_test)
+    return [idx for idx in range(len(entry["sheet"].rows)) if all(t(idx) for t in tests)], wanted
+
+
+def _said(entry: dict, idx: int, words: list[str]) -> str:
+    """A short piece of the first message of this row that has one of the words."""
+    for text in entry["talk"][idx]:
+        low = " ".join(text.split())
+        for w in words:
+            at = low.casefold().find(w)
+            if at >= 0:
+                start = max(0, at - 30)
+                return ("…" if start else "") + low[start:at + len(w) + 50] + ("…" if at + len(w) + 50 < len(low) else "")
+    return ""
+
+
+FIND_LIMIT = 5000
+
+
+def find(entry: dict, q: str, filters: list[dict], sorts: list[dict], cols: list[int], text: str, reveal: bool,
+         extra: dict | None = None) -> dict:
+    """Where `text` appears in the shown columns: (row position in the list, column position on screen)."""
+    word = norm(text)
+    if entry["sheet"] is None or not word:
+        return {"total": 0, "hits": []}
+    entry = visible(entry, reveal)
+    usable = [c for c in entry["columns"] if reveal or not c["sensitive"]]
+    keep, _ = _kept(entry, q, filters, usable, extra)
+    keep = _sorted(entry, keep, usable, sorts)
+    by_index = {c["i"]: c for c in entry["columns"]}
+    shown = [(n, by_index[i]) for n, i in enumerate(cols) if i in by_index]
+    hits, total = [], 0
+    for pos, idx in enumerate(keep):
+        for n, c in shown:
+            if word in norm(_show(c, _text(entry, idx, c), reveal)):
+                total += 1
+                if len(hits) < FIND_LIMIT:
+                    hits.append([pos, n])
+    return {"total": total, "hits": hits}
 
 
 def _order(entry: dict, c: dict) -> list:
@@ -547,7 +686,7 @@ def _paste_safe(value: str) -> str:
 
 
 def selection(entry: dict, q: str, filters: list[dict], sorts: list[dict], cols: list[int], blocks: list[dict],
-              order: list[int], reveal: bool, copy: bool = False) -> dict:
+              order: list[int], reveal: bool, copy: bool = False, extra: dict | None = None) -> dict:
     """What is selected: whole columns (`cols`, over every record the search and filters leave) together with blocks
     of cells (row numbers × columns). Returns the figures for the summary bar, or with `copy` the text to paste."""
     out = {"cells": 0, "rows": 0, "columns": 0, "records": 0, "filled": 0, "blank": 0, "unique": 0}
@@ -556,7 +695,7 @@ def selection(entry: dict, q: str, filters: list[dict], sorts: list[dict], cols:
     entry = visible(entry, reveal)
     by_index = {c["i"]: c for c in entry["columns"]}
     usable = [c for c in entry["columns"] if reveal or not c["sensitive"]]
-    keep, _ = _kept(entry, q, filters, usable)
+    keep, _ = _kept(entry, q, filters, usable, extra)
     kept = set(keep)
     at = {no: i for i, (no, _) in enumerate(entry["sheet"].rows)}
     picked: dict[int, set[int]] = {}  # column -> the row positions selected in it
@@ -603,7 +742,7 @@ def selection(entry: dict, q: str, filters: list[dict], sorts: list[dict], cols:
     return out
 
 
-def values(entry: dict, q: str, filters: list[dict], col: int, find: str, reveal: bool) -> dict:
+def values(entry: dict, q: str, filters: list[dict], col: int, find: str, reveal: bool, extra: dict | None = None) -> dict:
     """The values list of one column: every value with how many rows have it, after the search and the *other*
     columns' filters (as a spreadsheet does it). `find` narrows the list."""
     empty = {"values": [], "distinct": 0}
@@ -614,7 +753,7 @@ def values(entry: dict, q: str, filters: list[dict], col: int, find: str, reveal
     c = next((x for x in usable if x["i"] == col), None)
     if c is None:
         return empty
-    keep, _ = _kept(entry, q, [f for f in filters if f.get("col") != col], usable)
+    keep, _ = _kept(entry, q, [f for f in filters if f.get("col") != col], usable, extra)
     counts: dict[str, list] = {}
     for idx in keep:
         for key, v in {norm(v): v for v in _cell_values(entry, idx, c)}.items():
@@ -642,7 +781,7 @@ def values(entry: dict, q: str, filters: list[dict], col: int, find: str, reveal
 
 
 def search(entry: dict, q: str, filters: list[dict], sort: dict | None, offset: int, limit: int, reveal: bool,
-           sorts: list[dict] | None = None) -> dict:
+           sorts: list[dict] | None = None, extra: dict | None = None) -> dict:
     entry = visible(entry, reveal)
     sheet: Sheet = entry["sheet"]
     cols = entry["columns"]
@@ -650,13 +789,19 @@ def search(entry: dict, q: str, filters: list[dict], sort: dict | None, offset: 
         return {"total": 0, "rows": []}
     usable = [c for c in cols if reveal or not c["sensitive"]]  # what cannot be shown cannot be searched either
     own = [c for c in usable if not c.get("activity")]
-    keep, words = _kept(entry, q, filters, usable)
+    keep, wanted = _kept(entry, q, filters, usable, extra)
     keep = _sorted(entry, keep, usable, sorts or ([sort] if sort else []))
     page = keep[offset:offset + limit]
-    def hits(x: int) -> list[int]:  # the columns of this row where a searched word was found
-        if not words:
-            return []
+    words = [w for c, w in wanted if c is None]
+
+    def hits(x: int) -> list[int]:  # the columns of this row where something searched for was found
         cells = sheet.rows[x][1]
-        return [c["i"] for c in own if any(w in norm(cells[c["i"]]) for w in words)]
-    return {"total": len(keep), "rows": [
-        {"row": sheet.rows[x][0], "cells": [_show(c, _text(entry, x, c), reveal) for c in cols], "hits": hits(x)} for x in page]}
+        return [c["i"] for c in own if any(w in norm(cells[c["i"]]) for column, w in wanted if column in (None, c))]
+
+    def row(x: int) -> dict:
+        out = {"row": sheet.rows[x][0], "cells": [_show(c, _text(entry, x, c), reveal) for c in cols], "hits": hits(x)}
+        if words and (extra or {}).get("messages") and entry.get("talk") is not None and (said := _said(entry, x, words)):
+            out["said"] = said
+        return out
+
+    return {"total": len(keep), "rows": [row(x) for x in page]}

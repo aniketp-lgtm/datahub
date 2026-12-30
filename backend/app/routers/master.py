@@ -15,7 +15,7 @@ from ..db import get_db
 from ..models import AuditLog, File, MasterOverride, MasterSheet, Project, User, now
 from ..rows import norm
 from ..security import current_user, require_admin
-from .records import SearchIn, SelectIn, ValuesIn, selected
+from .records import FindIn, SearchIn, SelectIn, ValuesIn, selected
 
 router = APIRouter(prefix="/api", tags=["master sheet"])
 
@@ -48,6 +48,17 @@ def _discreet(meta: dict) -> dict:
     return {**meta, "note": hide_contacts(meta["note"]), "notes": [hide_contacts(n) for n in meta["notes"]],
             "mapping": [clean(x, "samples") for x in meta["mapping"]], "review": [clean(x, "samples") for x in meta["review"]],
             "left_out": [clean(x, "seen") for x in meta["left_out"]]}
+
+
+def _table(m: MasterSheet, view: str, reveal: bool, body: SearchIn) -> dict:
+    """The view as this person may see it, with the message text alongside when the search looks in it."""
+    table = records.visible(lib.entry(m, view), reveal)
+    if body.messages and (body.q.strip() or body.exclude.strip()) and "talk" not in table:
+        said = lib.talk(m, table)
+        if said is not None and not reveal:   # hidden before it is searched, like everything else
+            said = [[hide_contacts(x) for x in row] for row in said]
+        table["talk"] = said
+    return table
 
 
 def _thread(m: MasterSheet, prospect: str, reveal: bool) -> dict:
@@ -132,9 +143,10 @@ def search(project_id: uuid.UUID, body: SearchIn, view: str = Query(default="peo
     m = _light(db, project.id)
     if m is None:
         return {"total": 0, "rows": []}
-    return records.search(lib.entry(m, view), body.q, [x.model_dump() for x in body.filters],
+    reveal = perm.can_upload(db, user, project)
+    return records.search(_table(m, view, reveal, body), body.q, [x.model_dump() for x in body.filters],
                           body.sort.model_dump() if body.sort else None, body.offset, body.limit,
-                          perm.can_upload(db, user, project), [x.model_dump() for x in body.sorts])
+                          reveal, [x.model_dump() for x in body.sorts], body.extra())
 
 
 @router.post("/projects/{project_id}/master/values")
@@ -144,8 +156,9 @@ def column_values(project_id: uuid.UUID, body: ValuesIn, view: str = Query(defau
     m = _light(db, project.id)
     if m is None:
         return {"values": [], "distinct": 0}
-    return records.values(lib.entry(m, view), body.q, [x.model_dump() for x in body.filters], body.col, body.find,
-                          perm.can_upload(db, user, project))
+    reveal = perm.can_upload(db, user, project)
+    return records.values(_table(m, view, reveal, body), body.q, [x.model_dump() for x in body.filters], body.col, body.find,
+                          reveal, body.extra())
 
 
 @router.post("/projects/{project_id}/master/select")
@@ -155,8 +168,21 @@ def select_cells(project_id: uuid.UUID, body: SelectIn, view: str = Query(defaul
     m = _light(db, project.id)
     if m is None:
         return {"cells": 0, "rows": 0, "columns": 0, "records": 0, "filled": 0, "blank": 0, "unique": 0}
-    return selected(db, user, lib.entry(m, view), body, perm.can_upload(db, user, project),
+    reveal = perm.can_upload(db, user, project)
+    return selected(db, user, _table(m, view, reveal, body), body, reveal,
                     f"master sheet ({view}) of {project.name}", project.id)
+
+
+@router.post("/projects/{project_id}/master/find")
+def find_cells(project_id: uuid.UUID, body: FindIn, view: str = Query(default="people", max_length=20),
+               user: User = Depends(current_user), db: Session = Depends(get_db)):
+    project = perm.get_project(db, user, project_id)
+    m = _light(db, project.id)
+    if m is None:
+        return {"total": 0, "hits": []}
+    reveal = perm.can_upload(db, user, project)
+    return records.find(_table(m, view, reveal, body), body.q, [x.model_dump() for x in body.filters],
+                        [x.model_dump() for x in body.sorts], body.cols, body.find, reveal, body.extra())
 
 
 @router.get("/projects/{project_id}/master/messages")
@@ -316,9 +342,9 @@ def search_combined(body: SearchIn, projects: str = Query(max_length=8000), view
     _, m, _, _, reveal = _combined(db, user, projects)
     if m is None:
         return {"total": 0, "rows": []}
-    return records.search(lib.entry(m, view), body.q, [x.model_dump() for x in body.filters],
+    return records.search(_table(m, view, reveal, body), body.q, [x.model_dump() for x in body.filters],
                           body.sort.model_dump() if body.sort else None, body.offset, body.limit, reveal,
-                          [x.model_dump() for x in body.sorts])
+                          [x.model_dump() for x in body.sorts], body.extra())
 
 
 @router.post("/master/combined/values")
@@ -327,7 +353,8 @@ def values_combined(body: ValuesIn, projects: str = Query(max_length=8000), view
     _, m, _, _, reveal = _combined(db, user, projects)
     if m is None:
         return {"values": [], "distinct": 0}
-    return records.values(lib.entry(m, view), body.q, [x.model_dump() for x in body.filters], body.col, body.find, reveal)
+    return records.values(_table(m, view, reveal, body), body.q, [x.model_dump() for x in body.filters], body.col, body.find,
+                          reveal, body.extra())
 
 
 @router.post("/master/combined/select")
@@ -336,7 +363,17 @@ def select_combined(body: SelectIn, projects: str = Query(max_length=8000), view
     ps, m, _, _, reveal = _combined(db, user, projects)
     if m is None:
         return {"cells": 0, "rows": 0, "columns": 0, "records": 0, "filled": 0, "blank": 0, "unique": 0}
-    return selected(db, user, lib.entry(m, view), body, reveal, f"master sheet ({view}) of {_names(ps)}")
+    return selected(db, user, _table(m, view, reveal, body), body, reveal, f"master sheet ({view}) of {_names(ps)}")
+
+
+@router.post("/master/combined/find")
+def find_combined(body: FindIn, projects: str = Query(max_length=8000), view: str = Query(default="people", max_length=20),
+                  user: User = Depends(current_user), db: Session = Depends(get_db)):
+    _, m, _, _, reveal = _combined(db, user, projects)
+    if m is None:
+        return {"total": 0, "hits": []}
+    return records.find(_table(m, view, reveal, body), body.q, [x.model_dump() for x in body.filters],
+                        [x.model_dump() for x in body.sorts], body.cols, body.find, reveal, body.extra())
 
 
 @router.get("/master/combined/messages")
