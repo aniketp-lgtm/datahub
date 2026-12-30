@@ -437,7 +437,7 @@ def test_firmographics_and_messages_views(w):
     pid = got["rows"][0]["cells"][cols["ID"]]                                          # a row leads to the whole conversation
     assert len(w.pm.get(f"{base}/messages?prospect={pid}").json()["messages"]) == 3
     assert "Company" in [c["name"] for c in w.pm.get(f"{base}?view=firmographics").json()["columns"]]
-    assert w.pm.put(f"/api/projects/{w.p1}/views", json={"scope": "firmographics", "name": "x", "state": {}}).status_code == 200
+    assert w.pm.put(f"/api/views?projects={w.p1}", json={"scope": "firmographics", "name": "x", "state": {}}).status_code == 200
 
 
 def test_contact_details_written_inside_other_text_stay_hidden(w):
@@ -550,3 +550,70 @@ def test_groups_of_conditions_quick_presence_repeats_and_find(w):
     assert where["total"] == 2 and len({p for p, _ in where["hits"]}) == 1 and sorted(c for _, c in where["hits"]) == [0, 1]
     assert w.emp2.post(f"{base}/find", json={"find": "vikram@shahmetals.com", "cols": [i("Email")]}).json()["total"] == 0
     assert w.outsider.post(f"{base}/find", json={"find": "a", "cols": []}).status_code == 404
+
+
+def test_shared_views_show_each_person_only_what_they_may_see(w):
+    load(w)
+    at = f"/api/views?projects={w.p1}"
+    state = {"q": "asha@ashafoods.com email:asha98765 foods", "sorts": [{"col": "Email", "dir": "asc"}],
+             "filters": [{"col": "Email", "op": "in", "values": ["vikram@shahmetals.com"]},
+                         {"col": "Phone", "op": "cond", "conds": [{"op": "filled"}]},
+                         {"col": "Job title", "op": "in", "values": ["CEO", "call 9876543210"]}],
+             "groups": [{"join": "and", "rules": [{"col": "Email", "op": "starts", "a": "meera"}]}],
+             "highlights": [{"col": "Email", "op": "contains", "a": "rohan"}], "groupBy": "Email"}
+    assert w.pm.put(at, json={"scope": "people", "name": "Mine alone", "state": state}).status_code == 200
+    assert w.pm.put(at, json={"scope": "people", "name": "For all", "state": state, "shared": True}).status_code == 200
+    seen = w.emp2.get(at + "&scope=people").json()["views"]
+    assert [v["name"] for v in seen] == ["For all"] and seen[0]["partial"] and not seen[0]["mine"] and not seen[0]["can_delete"]
+    text = str(seen)
+    for secret in ("asha@ashafoods.com", "vikram@", "meera", "rohan", "9876543210", "asha98765"):
+        assert secret not in text
+    assert [f["col"] for f in seen[0]["state"]["filters"]] == ["Phone", "Job title"]
+    assert "vikram@shahmetals.com" in str(w.admin.get(at + "&scope=people").json())
+    owner = seen[0]["owner"]
+    assert w.emp2.delete(at + f"&scope=people&name=For all&owner={owner}").status_code == 403
+    assert w.outsider.get(at + "&scope=people").status_code == 404
+    assert w.admin.delete(at + f"&scope=people&name=For all&owner={owner}").status_code == 200
+    actions = [a["action"] for a in w.admin.get("/api/audit").json()["items"]]
+    assert "View shared" in actions and "Shared view deleted" in actions
+
+
+def test_highlight_rules_are_kept_per_person_and_views_over_several_projects(w):
+    load(w)
+    two = f"/api/views?projects={w.p1},{w.p2}"
+    assert w.admin.put(two, json={"scope": "people", "name": "Both", "state": {"q": "x"}, "shared": True}).status_code == 200
+    assert [v["name"] for v in w.admin.get(two + "&scope=people").json()["views"]] == ["Both"]
+    assert w.admin.get(f"/api/views?projects={w.p1}&scope=people").json()["views"] == []
+    assert w.emp2.get(two + "&scope=people").status_code == 404                      # not a member of both
+    one = f"/api/views?projects={w.p1}"
+    assert w.pm.put(one, json={"scope": "people", "name": "", "state": {"highlights": [1]}, "shared": True}).status_code == 200
+    assert w.pm.get(one + "&scope=people").json() == {"views": [], "own": {"highlights": [1]}}
+    assert w.emp.get(one + "&scope=people").json() == {"views": [], "own": {}}
+
+
+def test_grouping_highlighting_summary_and_chart_data(w):
+    load(w)
+    build(w)
+    d, cols = describe(w)
+    i = lambda n: cols[n]["i"]
+    base = f"/api/projects/{w.p1}/master"
+    found = view(w, group_by=i("Messages"), sorts=[{"col": i("Name"), "dir": "asc"}])
+    assert [(g["v"], g["n"], g["start"]) for g in found["groups"]] == [("0", 2, 0), ("1", 2, 2), ("3", 1, 4)]
+    assert [r["cells"][i("Name")] for r in found["rows"]] == ["Meera Iyer", "Rohan Das", "Neha Jain", "Vikram Shah", "Asha Rao"]
+    closed = view(w, group_by=i("Messages"), collapsed=["0"])
+    assert closed["total"] == 3 and closed["groups"][0] == {"v": "0", "n": 2, "start": 0, "closed": True}
+    body = {"group_by": i("Messages"), "collapsed": ["0", "1"], "blocks": [{"span": [0, 4], "cols": [i("Name")]}], "copy_text": True}
+    assert w.pm.post(f"{base}/select", json=body).json()["text"] == "Asha Rao"      # only what is on screen
+    rule = {"col": i("Company"), "op": "contains", "a": "metals", "colour": "red", "target": "row"}
+    painted = [r.get("paint") for r in view(w, q="vikram", highlights=[rule])["rows"]]
+    assert painted == [{"row": "red"}]
+    hidden = {"col": i("Email"), "op": "starts", "a": "vikram", "colour": "red"}
+    assert [r.get("paint") for r in view(w, w.emp2, q="vikram", highlights=[hidden])["rows"]] == [None]
+    s = w.pm.post(f"{base}/summary", json={"col": i("Messages")}).json()
+    assert s["filled"] == 5 and s["unique"] == 3 and s["top"][0]["n"] == 2
+    assert w.emp2.post(f"{base}/summary", json={"col": i("Email")}).json() == {"filled": 4, "blank": 1}
+    chart = w.pm.post(f"{base}/chart", json={"q": "asha", "cols": [i("Company"), i("Messages")]}).json()
+    assert chart["rows"] == [["Asha Foods Pvt Ltd", "3", "1"]]
+    assert w.emp2.post(f"{base}/chart", json={"cols": [i("Email")]}).json() == {"rows": []}
+    for path, sent in (("summary", {"col": 0}), ("chart", {"cols": [0]})):
+        assert w.outsider.post(f"{base}/{path}", json=sent).status_code == 404

@@ -737,3 +737,18 @@ table.vfields th{width:38%;font-size:12.5px;color:var(--muted);text-align:left}
 fieldset.card{margin:0;border:1px solid var(--line)}
 button.chip{cursor:pointer}
 @media (max-width:640px){.spop{position:fixed;left:12px;right:12px;top:12vh;width:auto;max-width:none}}
+/* highlight colours: tints of the surface, so they read in light and dark */
+.hl-yellow{--hl:#eda100}.hl-green{--hl:#1f9d55}.hl-red{--hl:#e5484d}.hl-blue{--hl:#2a78d6}.hl-purple{--hl:#8e4ec6}
+table.vgrid td[class*="hl-"],table.vgrid tbody tr:hover>td[class*="hl-"],.swatch{background:color-mix(in srgb,var(--hl) 26%,var(--surface))}
+table.vgrid td.sel[class*="hl-"]{background:color-mix(in srgb,var(--hl) 26%,var(--accent-soft))}
+.swatch{width:22px;height:22px;border-radius:var(--r-sm);border:1px solid var(--line-strong);display:inline-block}
+table.vgrid tr.vhead th{text-align:left;background:var(--surface-2);padding:0;font-weight:500}
+table.vgrid tr.vhead button{position:sticky;left:0;background:none;border:0;height:auto;padding:0 10px;cursor:pointer;color:var(--text);font:inherit;display:inline-flex;gap:8px;align-items:center}
+.insights{border-top:1px solid var(--line);padding:12px 14px;display:flex;flex-direction:column;gap:10px;max-height:60vh;overflow:auto}
+.figures{display:flex;flex-wrap:wrap;gap:8px}
+.figures .card{padding:8px 12px;min-width:110px}
+table.topvalues{max-width:520px}
+table.topvalues th,table.topvalues td{padding:5px 10px}
+.insights .seg{flex:0 0 auto;margin-right:auto}
+select[aria-label="Group by"]{width:auto;max-width:200px}
+.insights label{gap:4px}

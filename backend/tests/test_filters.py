@@ -92,13 +92,14 @@ def test_hidden_contact_details_have_no_values_list(w):
 
 
 def test_saved_views_are_each_persons_own(w):
-    url = f"/api/projects/{w.p1}/views"
-    state = {"filters": [{"name": "City"}], "sorts": []}
-    assert w.pm.put(url, json={"scope": "records", "name": "Pune", "state": state}).status_code == 200
-    assert w.pm.put(url, json={"scope": "records", "name": "Pune", "state": {"sorts": [1]}}).status_code == 200
-    assert w.pm.get(url + "?scope=records").json() == [{"name": "Pune", "state": {"sorts": [1]}}]
-    assert w.pm.get(url + "?scope=people").json() == []
-    assert w.emp.get(url + "?scope=records").json() == []
-    assert w.outsider.get(url + "?scope=records").status_code == 404
-    assert w.pm.delete(url + "?scope=records&name=Pune").status_code == 200
-    assert w.pm.get(url + "?scope=records").json() == []
+    url, at = "/api/views", f"?projects={w.p1}"
+    state = {"filters": [{"col": "City"}], "sorts": []}
+    names = lambda client, scope="records": [(v["name"], v["state"]) for v in client.get(url + at + f"&scope={scope}").json()["views"]]
+    assert w.pm.put(url + at, json={"scope": "records", "name": "Pune", "state": state}).status_code == 200
+    assert w.pm.put(url + at, json={"scope": "records", "name": "Pune", "state": {"sorts": [1]}}).status_code == 200
+    assert names(w.pm) == [("Pune", {"sorts": [1]})]
+    assert names(w.pm, "people") == [] and names(w.emp) == []
+    assert w.outsider.get(url + at + "&scope=records").status_code == 404
+    assert w.pm.delete(url + at + "&scope=records&name=Pune").status_code == 200
+    assert names(w.pm) == []
+

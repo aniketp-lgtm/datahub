@@ -13,7 +13,8 @@ from . import audit
 from .config import get_settings
 from .db import SessionLocal
 from .models import File, Folder, Project, User, now
-from .routers import access, admin, settings as settings_router, privacy as privacy_router, audit as audit_router, auth, contacts, dashboard, downloads, duplicates, explorer, files, folders, notifications, projects, registers, sheets, sheet_extras, searches, records, master
+from .routers import access, admin, settings as settings_router, privacy as privacy_router, audit as audit_router, auth, contacts, dashboard, downloads, duplicates, explorer, files, folders, notifications, projects, registers, sheets, sheet_extras, searches, records, master, views
+from .records import TooMany
 from .security import hash_password
 
 log = logging.getLogger("datahub")
@@ -132,6 +133,11 @@ async def guard(request: Request, call_next):
     return response
 
 
+@app.exception_handler(TooMany)
+def too_many(request: Request, exc: TooMany):
+    return JSONResponse({"detail": str(exc)}, status_code=400)
+
+
 @app.get("/api/health")
 def health():
     return {"ok": True}
@@ -145,7 +151,7 @@ def public_config():
 
 
 for r in (auth.router, admin.router, projects.router, access.router, files.router, folders.router,
-          duplicates.router, contacts.router, notifications.router, registers.router, sheets.router, sheet_extras.router, audit_router.router, settings_router.router, privacy_router.router, explorer.router, dashboard.router, searches.router, downloads.router, records.router, master.router):
+          duplicates.router, contacts.router, notifications.router, registers.router, sheets.router, sheet_extras.router, audit_router.router, settings_router.router, privacy_router.router, explorer.router, dashboard.router, searches.router, downloads.router, records.router, views.router, master.router):
     app.include_router(r)
 
 # The built website (frontend/dist) is served by the same service.

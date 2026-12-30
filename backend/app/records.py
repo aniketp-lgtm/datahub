@@ -624,6 +624,109 @@ def _said(entry: dict, idx: int, words: list[str]) -> str:
     return ""
 
 
+# ---------------- grouping, highlighting, column summaries, chart data ----------------
+
+MAX_GROUPS = 500
+
+
+class TooMany(ValueError):
+    pass
+
+
+def _arranged(entry: dict, keep: list[int], usable: list[dict], sorts: list[dict], extra: dict | None) -> tuple[list[int], list | None]:
+    """The rows in the order they are shown: sorted and, when grouped, group by group with closed groups left out."""
+    keep = _sorted(entry, keep, usable, sorts)
+    extra = extra or {}
+    by = next((c for c in usable if c["i"] == extra.get("group_by")), None)
+    if by is None:
+        return keep, None
+    groups: dict[str, list] = {}
+    for idx in keep:
+        value = _text(entry, idx, by)
+        groups.setdefault(norm(value), [value, []])[1].append(idx)
+    if len(groups) > MAX_GROUPS:
+        raise TooMany(f"{by['name']} has more than {MAX_GROUPS} different values: too many to group by")
+    order = list(groups)
+    if not any(s.get("col") == by["i"] for s in sorts):  # the biggest groups first, unless sorted by this column
+        order.sort(key=lambda k: (not k, -len(groups[k][1]), k))
+    closed = {norm(x) for x in extra.get("collapsed") or []}
+    out, heads = [], []
+    for key in order:
+        value, rows = groups[key]
+        heads.append({"v": value, "n": len(rows), "start": len(out), "closed": key in closed})
+        if key not in closed:
+            out.extend(rows)
+    return out, heads
+
+
+def _painter(entry: dict, usable: list[dict], highlights: list[dict]):
+    """The highlight rules as a function from a row to what is coloured in it. The first rule that fits wins."""
+    by_index = {c["i"]: c for c in usable}
+    every = {c["i"]: c for c in entry["columns"]}
+    rules = []
+    for h in highlights:
+        c = by_index.get(h.get("col")) or (every.get(h.get("col")) if h.get("op") in PRESENCE else None)
+        if c is not None and (test := _condition(entry, c, h)) is not None:
+            rules.append((test, c["i"], h.get("target") == "row", h.get("colour")))
+
+    def paint(idx: int) -> dict:
+        out: dict = {}
+        for test, col, whole, colour in rules:
+            key = "row" if whole else str(col)
+            if key not in out and test(idx):
+                out[key] = colour
+        return out
+
+    return paint
+
+
+def summary(entry: dict, q: str, filters: list[dict], col: int, reveal: bool, extra: dict | None = None) -> dict:
+    """What is in one column, over the rows the search and filters leave. For a hidden column only how much is filled."""
+    empty = {"filled": 0, "blank": 0}
+    if entry["sheet"] is None:
+        return empty
+    entry = visible(entry, reveal)
+    usable = [c for c in entry["columns"] if reveal or not c["sensitive"]]
+    c = next((x for x in entry["columns"] if x["i"] == col), None)
+    if c is None:
+        return empty
+    keep, _ = _kept(entry, q, filters, usable, extra)
+    filled = [x for x in keep if _text(entry, x, c)]
+    out = {"filled": len(filled), "blank": len(keep) - len(filled)}
+    if c not in usable:
+        return out
+    counts: dict[str, list] = {}
+    for idx in filled:
+        for key, v in {norm(v): v for v in _cell_values(entry, idx, c) if v}.items():
+            counts.setdefault(key, [v, 0])[1] += 1
+    out["unique"] = len(counts)
+    out["top"] = [{"v": v, "n": n} for v, n in sorted(counts.values(), key=lambda x: (-x[1], norm(x[0])))[:10]]
+    kind = column_type(entry, c)
+    if kind == "number":
+        nums = [n for x in filled if (n := _numbers(entry, c)[x]) is not None]
+        if nums:
+            out["number"] = {"sum": sum(nums), "average": sum(nums) / len(nums), "min": min(nums), "max": max(nums)}
+    if kind == "date":
+        days = [d for x in filled for d in _dates(entry, c)[x]]
+        if days:
+            out["date"] = {"earliest": min(days).isoformat(), "latest": max(days).isoformat()}
+    return out
+
+
+def chart_rows(entry: dict, q: str, filters: list[dict], cols: list[int], reveal: bool, extra: dict | None = None) -> dict:
+    """The cells a chart is drawn from: only the chosen columns, only what this person may see. Each row ends in "1",
+    which is what a count counts."""
+    if entry["sheet"] is None:
+        return {"rows": []}
+    entry = visible(entry, reveal)
+    usable = [c for c in entry["columns"] if reveal or not c["sensitive"]]
+    by_index = {c["i"]: c for c in usable}
+    if any(i not in by_index for i in cols):
+        return {"rows": []}
+    keep, _ = _kept(entry, q, filters, usable, extra)
+    return {"rows": [[_text(entry, x, by_index[i]) for i in cols] + ["1"] for x in keep]}
+
+
 FIND_LIMIT = 5000
 
 
@@ -636,7 +739,7 @@ def find(entry: dict, q: str, filters: list[dict], sorts: list[dict], cols: list
     entry = visible(entry, reveal)
     usable = [c for c in entry["columns"] if reveal or not c["sensitive"]]
     keep, _ = _kept(entry, q, filters, usable, extra)
-    keep = _sorted(entry, keep, usable, sorts)
+    keep, _ = _arranged(entry, keep, usable, sorts, extra)
     by_index = {c["i"]: c for c in entry["columns"]}
     shown = [(n, by_index[i]) for n, i in enumerate(cols) if i in by_index]
     hits, total = [], 0
@@ -696,18 +799,18 @@ def selection(entry: dict, q: str, filters: list[dict], sorts: list[dict], cols:
     by_index = {c["i"]: c for c in entry["columns"]}
     usable = [c for c in entry["columns"] if reveal or not c["sensitive"]]
     keep, _ = _kept(entry, q, filters, usable, extra)
+    keep, _ = _arranged(entry, keep, usable, sorts, extra)    # what is on screen, in the order it is shown
     kept = set(keep)
     at = {no: i for i, (no, _) in enumerate(entry["sheet"].rows)}
     picked: dict[int, set[int]] = {}  # column -> the row positions selected in it
     for c in cols:
         if c in by_index:
             picked.setdefault(c, set()).update(kept)
-    ordered = _sorted(entry, keep, usable, sorts) if any(b.get("span") for b in blocks) else []
     for block in blocks:
         rows = {at[n] for n in block.get("rows", []) if n in at and at[n] in kept}
         if len(block.get("span") or []) == 2:
             first, last = block["span"]
-            rows.update(ordered[max(first, 0):max(last + 1, 0)])
+            rows.update(keep[max(first, 0):max(last + 1, 0)])
         for c in block.get("cols", []):
             if c in by_index and rows:
                 picked.setdefault(c, set()).update(rows)
@@ -719,7 +822,7 @@ def selection(entry: dict, q: str, filters: list[dict], sorts: list[dict], cols:
     shown = lambda i, c: _show(by_index[c], _text(entry, i, by_index[c]), reveal)
     if copy:
         lines = ["\t".join(_paste_safe(by_index[c]["name"]) for c in columns)] if cols else []  # headings with whole columns
-        for i in _sorted(entry, [x for x in keep if x in chosen_rows], usable, sorts):
+        for i in [x for x in keep if x in chosen_rows]:
             lines.append("\t".join(_paste_safe(shown(i, c)) if i in picked[c] else "" for c in columns))
         return {**out, "text": "\n".join(lines), "cells": sum(len(r) for r in picked.values()), "rows": len(chosen_rows)}
     texts = [shown(i, c) for c in columns for i in picked[c]]
@@ -790,7 +893,8 @@ def search(entry: dict, q: str, filters: list[dict], sort: dict | None, offset: 
     usable = [c for c in cols if reveal or not c["sensitive"]]  # what cannot be shown cannot be searched either
     own = [c for c in usable if not c.get("activity")]
     keep, wanted = _kept(entry, q, filters, usable, extra)
-    keep = _sorted(entry, keep, usable, sorts or ([sort] if sort else []))
+    keep, heads = _arranged(entry, keep, usable, sorts or ([sort] if sort else []), extra)
+    paint = _painter(entry, usable, (extra or {}).get("highlights") or [])
     page = keep[offset:offset + limit]
     words = [w for c, w in wanted if c is None]
 
@@ -802,6 +906,11 @@ def search(entry: dict, q: str, filters: list[dict], sort: dict | None, offset: 
         out = {"row": sheet.rows[x][0], "cells": [_show(c, _text(entry, x, c), reveal) for c in cols], "hits": hits(x)}
         if words and (extra or {}).get("messages") and entry.get("talk") is not None and (said := _said(entry, x, words)):
             out["said"] = said
+        if painted := paint(x):
+            out["paint"] = painted
         return out
 
-    return {"total": len(keep), "rows": [row(x) for x in page]}
+    result = {"total": len(keep), "rows": [row(x) for x in page]}
+    if heads is not None:
+        result["groups"] = heads
+    return result

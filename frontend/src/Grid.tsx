@@ -4,7 +4,8 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api } from "./api";
 import type { useSelection } from "./Selection";
 
-export type Row = { row: number; cells: string[]; hits: number[]; said?: string };
+export type Row = { row: number; cells: string[]; hits: number[]; said?: string; paint?: Record<string, string> };
+export type Head = { v: string; n: number; start: number; closed: boolean };     // a group, before the row it starts at
 export type GridCol = { i: number; name: string; group: string };
 export type Layout = {
   shown: string[] | null;            // the chosen columns (null: the usual ones)
@@ -37,7 +38,7 @@ export function useLayout(key: string): [Layout, (change: Partial<Layout>) => vo
 /** The rows of a search, fetched a block at a time. The earlier result stays on screen until the new one arrives. */
 export function useRows(url: string, query: string, onError: (m: string) => void) {
   const key = `${url}\n${query}`;
-  const [data, setData] = useState<{ key: string; total: number; chunks: Map<number, Row[]> }>({ key: "", total: 0, chunks: new Map() });
+  const [data, setData] = useState<{ key: string; total: number; chunks: Map<number, Row[]>; groups?: Head[] }>({ key: "", total: 0, chunks: new Map() });
   const asked = useRef(new Set<string>());
   const wanted = useRef(key);
   wanted.current = key;
@@ -45,16 +46,17 @@ export function useRows(url: string, query: string, onError: (m: string) => void
     const id = `${key}\n${n}`;
     if (!query || asked.current.has(id)) return;
     asked.current.add(id);
-    api<{ total: number; rows: Row[] }>(url, { method: "POST", json: { ...JSON.parse(query), offset: n * CHUNK, limit: CHUNK } })
+    api<{ total: number; rows: Row[]; groups?: Head[] }>(url, { method: "POST", json: { ...JSON.parse(query), offset: n * CHUNK, limit: CHUNK } })
       .then((r) => {
         if (wanted.current !== key) return;
-        setData((d) => ({ key, total: r.total, chunks: new Map(d.key === key ? d.chunks : []).set(n, r.rows) }));
+        setData((d) => ({ key, total: r.total, groups: r.groups, chunks: new Map(d.key === key ? d.chunks : []).set(n, r.rows) }));
       })
       .catch((e) => { asked.current.delete(id); onError(e.message); });
   };
   useEffect(() => { asked.current.clear(); load(0); }, [key]); // eslint-disable-line react-hooks/exhaustive-deps
   return {
     total: data.total,
+    groups: data.groups,
     ready: data.key !== "",
     busy: data.key !== key,
     get: (pos: number): Row | undefined => data.chunks.get(Math.floor(pos / CHUNK))?.[pos % CHUNK],
@@ -93,6 +95,7 @@ type Props = {
   onMenu: (x: number, y: number) => void;
   onMove: (moving: number[], before: number | null) => void;
   onKey: (e: React.KeyboardEvent, page: number) => void;
+  onGroup: (value: string) => void;                // open or close a group
 };
 
 export default function Grid(p: Props) {
@@ -117,10 +120,14 @@ export default function Grid(p: Props) {
     return () => seen.disconnect();
   }, []);
 
-  const frozenRows = Math.min(layout.top, MAX_TOP, rows.total);
+  const heads = rows.groups ?? [];
+  const headRow = Math.round(30 * z);
+  const headsBefore = (pos: number) => { let n = 0; while (n < heads.length && heads[n].start <= pos) n++; return n; };
+  const frozenRows = heads.length ? 0 : Math.min(layout.top, MAX_TOP, rows.total);
   const extra = useMemo(() => [...tall.entries()].filter(([k]) => k >= frozenRows).sort((a, b) => a[0] - b[0]), [tall, frozenRows]);
   const height = (pos: number) => tall.get(pos) ?? base;
-  const offset = (pos: number) => (pos - frozenRows) * base + extra.reduce((a, [k, h]) => (k < pos ? a + h - base : a), 0);   // from the first scrolling row
+  const plain = (pos: number) => (pos - frozenRows) * base + extra.reduce((a, [k, h]) => (k < pos ? a + h - base : a), 0);
+  const offset = (pos: number) => plain(pos) + headRow * headsBefore(pos);   // where the row is, below the headings
   const at = (y: number) => {
     let lo = frozenRows, hi = Math.max(frozenRows, rows.total - 1);
     while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (offset(mid) <= y) lo = mid; else hi = mid - 1; }
@@ -168,7 +175,7 @@ export default function Grid(p: Props) {
     const lines = layout.wrap || tall.has(pos) ? Math.max(1, Math.floor((h - 6) / (LINE * z))) : 1;
     const style = frozen ? { top: stickTop } : undefined;
     return (
-      <tr key={pos} className={frozen ? "frow" : undefined} aria-rowindex={pos + 1}
+      <tr key={pos} className={frozen ? "frow" : r?.paint?.row ? `hl-${r.paint.row}` : undefined} aria-rowindex={pos + 1}
         onClick={wide ? undefined : () => p.onOpen(pos)} onDoubleClick={wide ? () => p.onOpen(pos) : undefined}>
         <th scope="row" className={`rowno${sel.hasRow(pos) ? " sel" : ""}`} style={{ ...style, height: h }}
           onMouseDown={(e) => { if (wide && e.button === 0) { e.preventDefault(); focus(); sel.start("row", { r: pos, c: 0 }, e); } }}
@@ -179,7 +186,7 @@ export default function Grid(p: Props) {
         </th>
         {cols.map((c, n) => (
           <td key={c.i} title={r?.cells[c.i]} style={{ ...style, ...(pinned[n] ? { left: left[n] } : {}), height: h }}
-            className={`${pinned[n] ? "fcol " : ""}${sel.has(pos, n) ? "sel " : ""}${active?.r === pos && active.c === n ? "act" : ""}`}
+            className={`${r?.paint?.[c.i] || r?.paint?.row ? `hl-${r.paint[c.i] ?? r.paint.row} ` : ""}${pinned[n] ? "fcol " : ""}${sel.has(pos, n) ? "sel " : ""}${active?.r === pos && active.c === n ? "act" : ""}`}
             onMouseDown={(e) => { if (wide && e.button === 0 && !(e.target as HTMLElement).closest("a")) { e.preventDefault(); focus(); sel.start("cell", { r: pos, c: n }, e); } }}
             onMouseEnter={() => sel.drag({ r: pos, c: n })}
             onContextMenu={(e) => { if (!wide) return; e.preventDefault(); if (!sel.has(pos, n)) sel.start("cell", { r: pos, c: n }, none); sel.stop(); p.onMenu(e.clientX, e.clientY); }}>
@@ -192,6 +199,28 @@ export default function Grid(p: Props) {
     );
   };
 
+  const groupRow = (h: Head) => (
+    <tr key={`g${h.v}`} className="vhead">
+      <th colSpan={cols.length + 1} style={{ height: headRow }}>
+        <button type="button" aria-expanded={!h.closed} onClick={() => p.onGroup(h.v)}>
+          <span aria-hidden>{h.closed ? "▸" : "▾"}</span> <strong>{h.v || "(Blanks)"}</strong> <span className="small">{h.n.toLocaleString()} {h.n === 1 ? "record" : "records"}</span>
+        </button>
+      </th>
+    </tr>
+  );
+  const body: React.ReactNode[] = [];
+  {
+    const wholeHeight = plain(rows.total) + headRow * heads.length;
+    let drawn = plain(first) + headRow * heads.filter((h) => h.start < first).length;    // how much is above the first drawn
+    if (drawn > 0) body.push(<tr key="above" className="vgap" aria-hidden><td colSpan={cols.length + 1} style={{ height: drawn }} /></tr>);
+    for (let pos = first; pos <= last; pos++) {
+      for (const h of heads) if (h.start === pos) body.push(groupRow(h));
+      body.push(line(pos, false, 0));
+      drawn = offset(pos) + height(pos);
+    }
+    if (last >= rows.total - 1) for (const h of heads) { if (h.start === rows.total) { body.push(groupRow(h)); drawn += headRow; } }
+    if (wholeHeight > drawn && rows.total > 0) body.push(<tr key="below" className="vgap" aria-hidden><td colSpan={cols.length + 1} style={{ height: wholeHeight - drawn }} /></tr>);
+  }
   const [headH, setHeadH] = useState(52);
   useLayoutEffect(() => {
     const h = [...(head.current?.querySelectorAll<HTMLTableRowElement>("tr:not(.frow)") ?? [])].reduce((a, tr) => a + tr.offsetHeight, 0);
@@ -201,7 +230,6 @@ export default function Grid(p: Props) {
     ? cols.reduce<{ name: string; n: number }[]>((a, c) => { const g = a[a.length - 1]; if (g && g.name === c.group) g.n++; else a.push({ name: c.group, n: 1 }); return a; }, [])
     : [];
   const total = numW + widths.reduce((a, w) => a + w, 0);
-  const space = (h: number) => h > 0 && <tr className="vgap" aria-hidden><td colSpan={cols.length + 1} style={{ height: h }} /></tr>;
   let stickTop = headH;
 
   return (
@@ -257,10 +285,8 @@ export default function Grid(p: Props) {
           {Array.from({ length: frozenRows }, (_, pos) => { const l = line(pos, true, stickTop); stickTop += height(pos); return l; })}
         </thead>
         <tbody>
-          {space(offset(first))}
-          {last >= first && Array.from({ length: last - first + 1 }, (_, k) => line(first + k, false, 0))}
-          {space(rows.total > last + 1 ? offset(rows.total) - offset(last + 1) : 0)}
-          {rows.ready && rows.total === 0 && <tr><td colSpan={cols.length + 1} className="empty">No record matches. Try fewer words or remove a filter.</td></tr>}
+          {body}
+          {rows.ready && rows.total === 0 && heads.length === 0 && <tr><td colSpan={cols.length + 1} className="empty">No record matches. Try fewer words or remove a filter.</td></tr>}
         </tbody>
       </table>
     </div>

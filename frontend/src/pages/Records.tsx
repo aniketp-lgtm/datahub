@@ -3,8 +3,10 @@ import { Link, useParams } from "react-router-dom";
 import { api } from "../api";
 import { Status, useApp, useLoad } from "../ctx";
 import ColumnMenu from "../ColumnMenu";
-import SavedViews, { ViewState } from "../SavedViews";
-import { ColType, describe, describeGroups, Filter, Group, Sort } from "../filters";
+import SavedViews, { View, ViewState } from "../SavedViews";
+import { ColType, describe, describeGroups, Filter, Group, Highlight, Sort } from "../filters";
+import HighlightRules from "../HighlightRules";
+import Insights from "../Insights";
 import FilterBuilder from "../FilterBuilder";
 import FindBar from "../FindBar";
 import SearchBar, { Search, searched } from "../SearchBar";
@@ -60,6 +62,11 @@ export function RecordsPanel({ projectId, projects = "", mode, view = "people", 
   const [building, setBuilding] = useState(false);
   const [finding, setFinding] = useState(false);
   const [findText, setFindText] = useState("");
+  const [highlights, setHighlights] = useState<Highlight[]>([]);
+  const [painting, setPainting] = useState(false);
+  const [groupBy, setGroupBy] = useState<number | null>(null);
+  const [collapsed, setCollapsed] = useState<string[]>([]);
+  const [insight, setInsight] = useState<number | null>(null);   // the column summaries and charts are open on
   const [filters, setFilters] = useState<Filter[]>([]);
   const [menu, setMenu] = useState<{ col: number; anchor: DOMRect | null } | null>(null);
   const [sorts, setSorts] = useState<Sort[]>([]);
@@ -70,15 +77,25 @@ export function RecordsPanel({ projectId, projects = "", mode, view = "people", 
   const [keys, setKeys] = useState(false);
 
   useEffect(() => { const t = setTimeout(() => setSent(search), 250); return () => clearTimeout(t); }, [search]);
-  useEffect(() => { setFilters([]); setSorts([]); setMenu(null); setSearch(NO_SEARCH); setSent(NO_SEARCH); setGroups([]); setFinding(false); setFindText(""); }, [d?.file?.id, view]);
+  useEffect(() => { setFilters([]); setSorts([]); setMenu(null); setSearch(NO_SEARCH); setSent(NO_SEARCH); setGroups([]); setFinding(false); setFindText(""); setHighlights([]); setGroupBy(null); setCollapsed([]); setInsight(null); }, [d?.file?.id, view]);
   useEffect(() => {   // the browser's own find cannot see rows that are not drawn, so this one takes its place
     const press = (e: KeyboardEvent) => { if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "f") { e.preventDefault(); setFinding(true); document.querySelector<HTMLInputElement>('[aria-label="Find in table"]')?.select(); } };
     window.addEventListener("keydown", press);
     return () => window.removeEventListener("keydown", press);
   }, []);
   const query = d?.file ? JSON.stringify({ file_id: master ? null : d.file.id, q: sent.q, match: sent.match, exclude: sent.exclude, in_cols: sent.inCols,
-    messages: master && sent.messages, sorts, filters, groups, groups_join: groupsJoin }) : "";
-  const rows = useRows(`${base}/search${vq ? `?${vq}` : ""}`, query, toast);
+    messages: master && sent.messages, sorts, filters, groups, groups_join: groupsJoin, group_by: groupBy, collapsed }) : "";
+  // highlight rules colour the rows without changing which are listed, so they do not clear the selection
+  const painted = query && highlights.length ? JSON.stringify({ ...JSON.parse(query), highlights }) : query;
+  const rows = useRows(`${base}/search${vq ? `?${vq}` : ""}`, painted, toast);
+
+  // saved views and the person's own highlight rules, kept by DataHub
+  const tableProjects = projects || d?.project.id || "";
+  const viewScope = master ? view : "records";
+  const savedFor = `${tableProjects}|${viewScope}`;   // an answer for another table is never taken for this one
+  const saved = useLoad<{ for: string; views: View[]; own: { highlights?: any[] } }>(async () => (tableProjects
+    ? { ...(await api<{ views: View[]; own: {} }>(`/views?projects=${tableProjects}&scope=${viewScope}`)), for: savedFor }
+    : { for: "", views: [], own: {} }), [tableProjects, viewScope]);
   useEffect(() => { setOpenPos(null); }, [query]);
   useEffect(() => {
     if (openPos === null) { setShown(null); return; }
@@ -117,6 +134,14 @@ export function RecordsPanel({ projectId, projects = "", mode, view = "people", 
   };
 
   useEffect(() => { if (openPos !== null && sel.active) setOpenPos(sel.active.r); }, [sel.active?.r]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const ownLoaded = useRef("");
+  useEffect(() => {   // the person's own highlight rules come back with the table
+    const key = `${tableProjects}|${viewScope}|${d?.file?.id}`;
+    if (saved.data?.for !== savedFor || !d?.columns.length || ownLoaded.current === key) return;
+    ownLoaded.current = key;
+    setHighlights((saved.data.own.highlights ?? []).flatMap((h: any) => { const c = d.columns.find((x) => x.name === h.col); return c ? [{ ...h, col: c.i }] : []; }));
+  }, [saved.data, d?.columns]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!d) return info.error ? <div className="card empty">{/not found/i.test(info.error) ? "This project was not found, or you do not have access to it." : info.error} <Link to="/">Back to projects</Link></div> : <Status error="" loading />;
   const cols = d.columns;
@@ -181,6 +206,7 @@ export function RecordsPanel({ projectId, projects = "", mode, view = "people", 
     frozen: layout.pins[layout.pins.length - 1] ?? null, pins: layout.pins, top: layout.top, columns: layout.shown || layout.order.length ? ordered.map((c) => c.name) : null,
     filters: filters.map((f) => ({ ...f, col: byIndex(f.col).name })), sorts: sorts.map((x) => ({ col: byIndex(x.col).name, dir: x.dir })),
     groups: groups.map((g) => ({ ...g, rules: g.rules.map((r) => ({ ...r, col: byIndex(r.col).name })) })), groupsJoin,
+    highlights: rulesByName(highlights), groupBy: groupBy === null ? null : byIndex(groupBy).name, collapsed,
   });
   const openView = (v: ViewState) => {
     const at = (name: string) => usableCols.find((c) => c.name === name)?.i;
@@ -189,12 +215,21 @@ export function RecordsPanel({ projectId, projects = "", mode, view = "people", 
     setSorts(known(v.sorts ?? []) as Sort[]);
     setGroups((v.groups ?? []).map((g) => ({ join: g.join, rules: known(g.rules) })).filter((g) => g.rules.length) as Group[]);
     setGroupsJoin(v.groupsJoin ?? "and");
+    setHighlights(known((v.highlights ?? []) as any[]) as unknown as Highlight[]);
+    setGroupBy(v.groupBy ? at(v.groupBy) ?? null : null);
+    setCollapsed(v.collapsed ?? []);
     change({ shown: v.columns ?? null, order: v.columns ?? [], pins: v.pins ?? (v.frozen ? [v.frozen] : []), top: v.top ?? 0 });
     const next = { q: v.q ?? "", match: v.match ?? "all", exclude: v.exclude ?? "", inCols: (v.inCols ?? []).flatMap((n) => at(n) ?? []), messages: v.messages ?? true };
     setSearch(next); setSent(next);
   };
   const clearSearch = () => { setSearch((s) => ({ ...NO_SEARCH, messages: s.messages })); setSent((s) => ({ ...NO_SEARCH, messages: s.messages })); };
-  const reset = () => { setFilters([]); setSorts([]); setGroups([]); clearSearch(); };
+  const rulesByName = (list: Highlight[]) => list.map((h) => ({ ...h, col: byIndex(h.col).name }));
+  const paintWith = (list: Highlight[]) => {
+    setHighlights(list);
+    api(`/views?projects=${tableProjects}`, { method: "PUT", json: { scope: viewScope, name: "", state: { highlights: rulesByName(list) } } })
+      .then(() => saved.reload()).catch((e) => toast(e.message));
+  };
+  const reset = () => { setFilters([]); setGroupBy(null); setCollapsed([]); setSorts([]); setGroups([]); clearSearch(); };
   const searching = !!(search.q || search.exclude || search.inCols.length || search.match !== "all");
 
   // one-click filters, offered when the table has the column
@@ -238,6 +273,7 @@ export function RecordsPanel({ projectId, projects = "", mode, view = "people", 
         change({ pins: on ? layout.pins.filter((x) => !n.includes(x)) : [...new Set([...layout.pins, ...n])] });
         sel.clear();
       } });
+      list.push({ label: `Summarise ${byIndex(selectedCols[0]).name}`, run: () => setInsight(selectedCols[0]) });
       list.push({ label: "Fit to content", run: () => change({ widths: { ...layout.widths, ...Object.fromEntries(selectedCols.map((i) => [byIndex(i).name, fitWidth(byIndex(i).name, i, rows)])) } }) });
       if (at > 0) list.push({ label: "Move left", run: () => move(selectedCols, visible[at - 1].i) });
       if (at + selectedCols.length < visible.length) list.push({ label: "Move right", run: () => move(selectedCols, visible[at + selectedCols.length].i) });
@@ -354,7 +390,7 @@ export function RecordsPanel({ projectId, projects = "", mode, view = "people", 
                 </div>
               </details>
             </div>
-            {!projects && <SavedViews projectId={d.project.id} scope={master ? view : "records"} current={state} onOpen={openView} />}
+            <SavedViews projects={tableProjects} scope={viewScope} views={saved.data?.views ?? []} reload={saved.reload} current={state} onOpen={openView} />
             {(presets.length > 0 || pickers.length > 0) && (
               <div className="row" style={{ flexWrap: "wrap", gap: 6 }} role="group" aria-label="Quick filters">
                 <span className="small">Quick filters:</span>
@@ -362,7 +398,7 @@ export function RecordsPanel({ projectId, projects = "", mode, view = "people", 
                 {pickers.map((x) => <button key={x.label} type="button" className={`chip${filtered.has(x.col) ? " on" : ""}`} onClick={(e) => setMenu({ col: x.col, anchor: e.currentTarget.getBoundingClientRect() })}>{x.label} ▾</button>)}
               </div>
             )}
-            {(filters.length > 0 || sorts.length > 0 || groups.length > 0 || searching) && (
+            {(filters.length > 0 || sorts.length > 0 || groups.length > 0 || groupBy !== null || searching) && (
               <div className="row" style={{ flexWrap: "wrap", gap: 6 }}>
                 {([["Search", search.q, () => change_({ q: "" })], ["Without", search.exclude, () => change_({ exclude: "" })],
                   ["Only in", search.inCols.map((i) => byIndex(i).name).join(", "), () => change_({ inCols: [] })],
@@ -370,6 +406,9 @@ export function RecordsPanel({ projectId, projects = "", mode, view = "people", 
                   .filter((x) => x[1]).map(([label, text, remove]) => (
                     <span key={label} className="chip on cm-chip"><span>{label}: {text}</span><button type="button" className="linkish" aria-label={`Remove ${label}`} onClick={remove}>×</button></span>
                   ))}
+                {groupBy !== null && (
+                  <span className="chip on cm-chip"><span>Grouped by {byIndex(groupBy).name}</span><button type="button" className="linkish" aria-label="Stop grouping" onClick={() => { setGroupBy(null); setCollapsed([]); }}>×</button></span>
+                )}
                 {groups.length > 0 && (
                   <span className="chip on cm-chip">
                     <button type="button" className="linkish" onClick={() => setBuilding(true)}>{describeGroups(groups, groupsJoin, (i) => ({ name: byIndex(i).name, type: typeOf(byIndex(i)) }))}</button>
@@ -403,6 +442,12 @@ export function RecordsPanel({ projectId, projects = "", mode, view = "people", 
                   {(["compact", "comfortable"] as const).map((x) => <button key={x} type="button" className={layout.density === x ? "on" : ""} onClick={() => change({ density: x })}>{x === "compact" ? "Compact" : "Comfortable"}</button>)}
                 </div>
                 <button type="button" className="btn sm" onClick={() => setFinding(true)}>Find</button>
+                <select aria-label="Group by" value={groupBy ?? ""} onChange={(e) => { setGroupBy(e.target.value === "" ? null : Number(e.target.value)); setCollapsed([]); }}>
+                  <option value="">Group by…</option>
+                  {usableCols.map((c) => <option key={c.i} value={c.i}>Group by {c.name}</option>)}
+                </select>
+                <button type="button" className="btn sm" onClick={() => setPainting(true)}>Highlight{highlights.length ? ` (${highlights.length})` : ""}</button>
+                <button type="button" className="btn sm" aria-expanded={insight !== null} onClick={() => setInsight(insight === null ? (activeCol ?? visible[0]).i : null)}>Summaries and charts</button>
                 <label className="row small" style={{ gap: 6, margin: 0 }}><input type="checkbox" checked={layout.wrap} onChange={(e) => change({ wrap: e.target.checked })} />Wrap text</label>
                 <select aria-label="Zoom" value={layout.zoom} onChange={(e) => change({ zoom: Number(e.target.value) })}>
                   {ZOOMS.map((x) => <option key={x} value={x}>{Math.round(x * 100)}%</option>)}
@@ -427,11 +472,15 @@ export function RecordsPanel({ projectId, projects = "", mode, view = "people", 
               go={(r, c) => { sel.goto({ r, c }); setTimeout(() => document.querySelector("table.vgrid td.act")?.scrollIntoView({ block: "center", inline: "nearest" }), 80); }} onClose={() => { setFinding(false); setFindText(""); }} />}
             {keys && <div className="vbar vkeys">{SHORTCUTS.map(([a, b]) => <div key={a} className="small"><strong>{a}</strong> {b}</div>)}</div>}
             {wide && <div className="small selhint">Click or drag to select. Right-click for actions. Double-click or Enter opens a record. Drag a selected column heading to move it.</div>}
+            {insight !== null && <Insights url={(what) => `${base}/${what}${vq ? `?${vq}` : ""}`} scope={query} column={insight} setColumn={setInsight}
+              cols={cols.map((c) => ({ i: c.i, name: c.name, hidden: !d.can_reveal && c.sensitive }))} onClose={() => setInsight(null)}
+              onOnly={(col, value) => apply(col, { col, op: "in", values: [value] })} />}
             <div className="vbody">
-              <Grid cols={gridCols} layout={layout} change={change} rows={rows} sel={sel} wide={wide} full={full} resetKey={query}
+              <Grid cols={gridCols} layout={layout} change={change} rows={rows} sel={sel} wide={wide} full={full} resetKey={query.replace(/,"collapsed":\[.*?\](?=\}$)/, "")}
                 number={(pos, r) => (master ? pos + 1 : r.row)} head={head} cell={cell}
                 sorted={(i) => { const by = sorts.find((x) => x.col === i); return by ? (by.dir === "asc" ? "ascending" : "descending") : "none"; }}
-                onOpen={openRecord} onMenu={(x, y) => setCtx({ x, y })} onMove={move} onKey={onKey} />
+                onOpen={openRecord} onMenu={(x, y) => setCtx({ x, y })} onMove={move} onKey={onKey}
+                onGroup={(v) => setCollapsed((c) => (c.includes(v) ? c.filter((x) => x !== v) : [...c, v]))} />
               {openPos !== null && (
                 <aside className="vside" aria-label="Record" onKeyDown={(e) => e.key === "Escape" && setOpenPos(null)}>
                   <div className="row between" style={{ gap: 8 }}>
@@ -491,6 +540,9 @@ export function RecordsPanel({ projectId, projects = "", mode, view = "people", 
 
       {building && <FilterBuilder cols={cols.map((c) => ({ i: c.i, name: c.name, type: typeOf(c), presenceOnly: !d.can_reveal && c.sensitive }))}
         groups={groups} join={groupsJoin} onApply={(g, j) => { setGroups(g); setGroupsJoin(j); }} onClose={() => setBuilding(false)} />}
+
+      {painting && <HighlightRules cols={cols.map((c) => ({ i: c.i, name: c.name, type: typeOf(c), presenceOnly: !d.can_reveal && c.sensitive }))}
+        rules={highlights} onApply={paintWith} onClose={() => setPainting(false)} />}
 
       {ctx && <ContextMenu x={ctx.x} y={ctx.y} actions={actions()} onClose={() => setCtx(null)} />}
 

@@ -15,7 +15,7 @@ from ..db import get_db
 from ..models import AuditLog, File, MasterOverride, MasterSheet, Project, User, now
 from ..rows import norm
 from ..security import current_user, require_admin
-from .records import FindIn, SearchIn, SelectIn, ValuesIn, selected
+from .records import ChartIn, FindIn, SearchIn, SelectIn, SummaryIn, ValuesIn, selected
 
 router = APIRouter(prefix="/api", tags=["master sheet"])
 
@@ -183,6 +183,28 @@ def find_cells(project_id: uuid.UUID, body: FindIn, view: str = Query(default="p
     reveal = perm.can_upload(db, user, project)
     return records.find(_table(m, view, reveal, body), body.q, [x.model_dump() for x in body.filters],
                         [x.model_dump() for x in body.sorts], body.cols, body.find, reveal, body.extra())
+
+
+@router.post("/projects/{project_id}/master/summary")
+def column_summary(project_id: uuid.UUID, body: SummaryIn, view: str = Query(default="people", max_length=20),
+                   user: User = Depends(current_user), db: Session = Depends(get_db)):
+    project = perm.get_project(db, user, project_id)
+    m = _light(db, project.id)
+    if m is None:
+        return {"filled": 0, "blank": 0}
+    reveal = perm.can_upload(db, user, project)
+    return records.summary(_table(m, view, reveal, body), body.q, [x.model_dump() for x in body.filters], body.col, reveal, body.extra())
+
+
+@router.post("/projects/{project_id}/master/chart")
+def chart_data(project_id: uuid.UUID, body: ChartIn, view: str = Query(default="people", max_length=20),
+               user: User = Depends(current_user), db: Session = Depends(get_db)):
+    project = perm.get_project(db, user, project_id)
+    m = _light(db, project.id)
+    if m is None:
+        return {"rows": []}
+    reveal = perm.can_upload(db, user, project)
+    return records.chart_rows(_table(m, view, reveal, body), body.q, [x.model_dump() for x in body.filters], body.cols, reveal, body.extra())
 
 
 @router.get("/projects/{project_id}/master/messages")
@@ -374,6 +396,24 @@ def find_combined(body: FindIn, projects: str = Query(max_length=8000), view: st
         return {"total": 0, "hits": []}
     return records.find(_table(m, view, reveal, body), body.q, [x.model_dump() for x in body.filters],
                         [x.model_dump() for x in body.sorts], body.cols, body.find, reveal, body.extra())
+
+
+@router.post("/master/combined/summary")
+def summary_combined(body: SummaryIn, projects: str = Query(max_length=8000), view: str = Query(default="people", max_length=20),
+                     user: User = Depends(current_user), db: Session = Depends(get_db)):
+    _, m, _, _, reveal = _combined(db, user, projects)
+    if m is None:
+        return {"filled": 0, "blank": 0}
+    return records.summary(_table(m, view, reveal, body), body.q, [x.model_dump() for x in body.filters], body.col, reveal, body.extra())
+
+
+@router.post("/master/combined/chart")
+def chart_combined(body: ChartIn, projects: str = Query(max_length=8000), view: str = Query(default="people", max_length=20),
+                   user: User = Depends(current_user), db: Session = Depends(get_db)):
+    _, m, _, _, reveal = _combined(db, user, projects)
+    if m is None:
+        return {"rows": []}
+    return records.chart_rows(_table(m, view, reveal, body), body.q, [x.model_dump() for x in body.filters], body.cols, reveal, body.extra())
 
 
 @router.get("/master/combined/messages")

@@ -104,7 +104,9 @@ class SavedView(Base):
     project_id: Mapped[uuid.UUID] = fk("projects.id", primary_key=True, ondelete="CASCADE")
     scope: Mapped[str] = mapped_column(String(20), primary_key=True)  # people, companies or records
     name: Mapped[str] = mapped_column(String(60), primary_key=True)
+    projects_key: Mapped[str] = mapped_column(String(4000), primary_key=True, default="", server_default="")  # several projects in one table
     state = mapped_column(JSONB, nullable=False)
+    shared: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
 
 
 class ProjectAccess(Base):

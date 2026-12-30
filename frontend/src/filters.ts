@@ -56,3 +56,5 @@ export function describeGroups(groups: Group[], join: "and" | "or", col: (i: num
   const one = (g: Group) => g.rules.map((r) => describe({ col: r.col, op: "cond", join: "and", conds: [r] }, col(r.col).name, col(r.col).type)).join(` ${g.join} `);
   return groups.map((g) => (groups.length > 1 && g.rules.length > 1 ? `(${one(g)})` : one(g))).join(` ${join} `);
 }
+
+export type Highlight = Rule & { colour: "yellow" | "green" | "red" | "blue" | "purple"; target: "cell" | "row" };

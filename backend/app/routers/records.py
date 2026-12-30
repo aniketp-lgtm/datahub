@@ -51,6 +51,11 @@ class GroupIn(BaseModel):
     rules: list[RuleIn] = Field(default_factory=list, max_length=10)
 
 
+class HighlightIn(RuleIn):
+    colour: str = Field(default="yellow", pattern="^(yellow|green|red|blue|purple)$")
+    target: str = Field(default="cell", pattern="^(cell|row)$")
+
+
 class SearchIn(BaseModel):
     file_id: uuid.UUID | None = None
     q: str = Field(default="", max_length=200)
@@ -66,8 +71,13 @@ class SearchIn(BaseModel):
     groups: list[GroupIn] = Field(default_factory=list, max_length=8)
     groups_join: str = Field(default="and", pattern="^(and|or)$")
 
+    group_by: int | None = None
+    collapsed: list[str] = Field(default_factory=list, max_length=lib.MAX_GROUPS)   # groups that are closed
+    highlights: list[HighlightIn] = Field(default_factory=list, max_length=10)
+
     def extra(self) -> dict:
-        return self.model_dump(include={"match", "exclude", "in_cols", "messages", "groups", "groups_join"})
+        return self.model_dump(include={"match", "exclude", "in_cols", "messages", "groups", "groups_join", "group_by",
+                                        "collapsed", "highlights"})
 
 
 class ValuesIn(SearchIn):
@@ -87,6 +97,14 @@ class BlockIn(BaseModel):
 class FindIn(SearchIn):
     find: str = Field(max_length=200)
     cols: list[int] = Field(default_factory=list, max_length=250)    # the columns on screen, in order
+
+
+class SummaryIn(SearchIn):
+    col: int
+
+
+class ChartIn(SearchIn):
+    cols: list[int] = Field(min_length=1, max_length=3)
 
 
 class SelectIn(SearchIn):
@@ -212,55 +230,20 @@ def select_cells(project_id: uuid.UUID, body: SelectIn, user: User = Depends(cur
     return selected(db, user, entry, body, perm.can_upload(db, user, project), f.name, project.id)
 
 
-# ---------------- saved filter views (each person's own) ----------------
-
-SCOPE = "^(people|companies|firmographics|messages|records)$"
-MAX_VIEWS = 30
-
-
-class ViewIn(BaseModel):
-    scope: str = Field(pattern=SCOPE)
-    name: str = Field(min_length=1, max_length=60)
-    state: dict
-
-
-def _mine(db: Session, user: User, project_id, scope: str):
-    return db.scalars(select(SavedView).where(SavedView.user_id == user.id, SavedView.project_id == project_id,
-                                              SavedView.scope == scope).order_by(SavedView.name))
-
-
-@router.get("/projects/{project_id}/views")
-def list_views(project_id: uuid.UUID, scope: str = Query(pattern=SCOPE), user: User = Depends(current_user),
-               db: Session = Depends(get_db)):
+@router.post("/projects/{project_id}/records/summary")
+def column_summary(project_id: uuid.UUID, body: SummaryIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
     project = perm.get_project(db, user, project_id)
-    return [{"name": v.name, "state": v.state} for v in _mine(db, user, project.id, scope)]
+    _, f, entry, _ = _entry(db, project.id, body.file_id)
+    if f is None:
+        return {"filled": 0, "blank": 0}
+    return lib.summary(entry, body.q, [x.model_dump() for x in body.filters], body.col, perm.can_upload(db, user, project), body.extra())
 
 
-@router.put("/projects/{project_id}/views")
-def save_view(project_id: uuid.UUID, body: ViewIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+@router.post("/projects/{project_id}/records/chart")
+def chart_data(project_id: uuid.UUID, body: ChartIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
     project = perm.get_project(db, user, project_id)
-    name = body.name.strip()
-    if not name:
-        raise HTTPException(400, "Give the view a name")
-    if len(json.dumps(body.state)) > 200_000:
-        raise HTTPException(400, "This view has too many ticked values to save")
-    row = db.get(SavedView, (user.id, project.id, body.scope, name))
-    if row is None:
-        if len(list(_mine(db, user, project.id, body.scope))) >= MAX_VIEWS:
-            raise HTTPException(409, f"You can keep {MAX_VIEWS} views here. Delete one first.")
-        db.add(SavedView(user_id=user.id, project_id=project.id, scope=body.scope, name=name, state=body.state))
-    else:
-        row.state = body.state
-    db.commit()
-    return {"ok": True}
-
-
-@router.delete("/projects/{project_id}/views")
-def delete_view(project_id: uuid.UUID, scope: str = Query(pattern=SCOPE), name: str = Query(max_length=60),
-                user: User = Depends(current_user), db: Session = Depends(get_db)):
-    project = perm.get_project(db, user, project_id)
-    row = db.get(SavedView, (user.id, project.id, scope, name))
-    if row is not None:
-        db.delete(row)
-        db.commit()
-    return {"ok": True}
+    _, f, entry, _ = _entry(db, project.id, body.file_id)
+    if f is None:
+        return {"rows": []}
+    return lib.chart_rows(entry, body.q, [x.model_dump() for x in body.filters], body.cols, perm.can_upload(db, user, project),
+                          body.extra())
