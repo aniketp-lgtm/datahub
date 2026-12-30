@@ -20,6 +20,7 @@ import "@univerjs/preset-sheets-data-validation/lib/index.css";
 import SheetTools from "./SheetTools";
 import SheetPanel, { columnName, Spot } from "./SheetPanel";
 import { show, toNumber } from "./SheetCharts";
+import { watchDark } from "./theme";
 import { copyInside, heldText, MARK } from "./guard";
 import { shiftFormula } from "./formulaRefs";
 
@@ -119,6 +120,8 @@ export default function SheetGrid({ fileId }: { fileId: string }) {
   const [totals, setTotals] = useState("");
   const [people, setPeople] = useState<{ name: string; tab: string; cell: string }[]>([]);
   const [noted, setNoted] = useState<(Spot & { count: number })[]>([]);
+  const adjusting = useRef(Promise.resolve());  // sizes and frozen rows on their way, one after another
+  const adjusts = useRef(0);
   const showTab = useRef("");                  // the tab to be on once the grid is made again
   const view = useRef<View | null>(null);      // where the person was, and their filters
   const pending = useRef(0);                    // cells not saved yet
@@ -172,7 +175,7 @@ export default function SheetGrid({ fileId }: { fileId: string }) {
   }, [paint]);
 
   const load = useCallback((fresh: boolean) => {
-    if (pending.current || editing.current || reshaping.current) return Promise.resolve();
+    if (pending.current || editing.current || reshaping.current || adjusts.current) return Promise.resolve();
     return api<Sheet>(`/files/${fileId}/sheet${fresh ? "?fresh=true" : ""}`)
       .then((s) => { if (!pending.current && !editing.current && !reshaping.current) take(s); })
       .catch((e) => setError(e.message));
@@ -301,6 +304,26 @@ export default function SheetGrid({ fileId }: { fileId: string }) {
     }
   }, [fileId, take]);
 
+  /** Saves a change the grid already shows (sizes, frozen rows), without making the grid again. */
+  const adjust = useCallback((change: Record<string, unknown>) => {
+    adjusts.current++;
+    adjusting.current = adjusting.current.then(async () => {
+      try {
+        const s = await api<Sheet>(`/files/${fileId}/sheet/layout`, { method: "POST", json: { rev: latest.current!.rev, ...change } });
+        const now = latest.current!;
+        latest.current = { ...now, tabs: now.tabs.map((t) => {
+          const { widths, heights, frozen } = s.tabs.find((x) => x.title === t.title)?.look ?? {};
+          return { ...t, look: JSON.parse(JSON.stringify({ ...t.look, widths, heights, frozen })) };     // drops what is unset
+        }).map((t) => (Object.keys(t.look).length ? t : { ...t, look: undefined })) };
+        if (!pending.current) take(s);
+      } catch (e) {
+        setNotice(`Not saved: ${(e as Error).message}`);
+      } finally {
+        adjusts.current--;
+      }
+    });
+  }, [fileId, take]);
+
   const ready = !!sheet && sheet.tabs.length > 0;
   useEffect(() => {
     if (!ready || !host.current) return;
@@ -311,13 +334,14 @@ export default function SheetGrid({ fileId }: { fileId: string }) {
       locale: LocaleType.EN_US,
       locales: { [LocaleType.EN_US]: mergeLocales(coreEn, findEn, filterEn, listEn) },
       presets: [
-        UniverSheetsCorePreset({ container: box, toolbar: false, disableTextFormatAlert: true, disableTextFormatMark: true, menu: Object.fromEntries([...HIDDEN, ...(latest.current!.can_restructure ? [] : LAYOUT_MENUS)].map((id) => [id, { hidden: true }])), sheets: { disableForceStringAlert: true, disableForceStringMark: true } }),
+        UniverSheetsCorePreset({ container: box, toolbar: false, disableTextFormatAlert: true, disableTextFormatMark: true, footer: { statisticBar: false }, menu: Object.fromEntries([...HIDDEN, ...(latest.current!.can_restructure ? [] : LAYOUT_MENUS)].map((id) => [id, { hidden: true }])), sheets: { disableForceStringAlert: true, disableForceStringMark: true } }),
         UniverSheetsFindReplacePreset(),
         UniverSheetsFilterPreset(),
         UniverSheetsDataValidationPreset(),
       ],
     });
     const fx = univerAPI as any;
+    const unwatch = watchDark((dark) => fx.toggleDarkMode(dark));      // the sheet follows DataHub's light or dark
     const unit = `file-${fileId}-${build}`;
     const start = latest.current!;
     // The grid's own calculator stays off: what formulas show is what Google worked out.
@@ -463,13 +487,23 @@ export default function SheetGrid({ fileId }: { fileId: string }) {
       const insert = /^insert-multi-(rows|cols)-(above|after|before|right)$/.exec(name);
       const remove = /^remove-(row|col)-confirm$/.exec(name);
       const toggle = /^set-range-(bold|italic|underline|stroke)$/.exec(name);
-      if (!insert && !remove && !toggle && !["move-rows", "move-cols", "insert-sheet", "remove-sheet-confirm", "copy-sheet", "set-worksheet-name", "set-worksheet-order", "set-tab-color"].includes(name)) return false;
+      if (!insert && !remove && !toggle && !["move-rows", "move-cols", "insert-sheet", "remove-sheet-confirm", "copy-sheet", "set-worksheet-name", "set-worksheet-order", "set-tab-color", "clear-selection-format", "clear-selection-all", "set-row-is-auto-height"].includes(name)) return false;
+      if (name === "set-row-is-auto-height" && !now.can_restructure) return false;     // then it is only their own view
       if (!now.can_restructure) { ask.current.toast("You can change values, but not rows, columns or tabs."); return true; }
       if (toggle && b) {
         const key = ({ bold: "bold", italic: "italic", underline: "underline", stroke: "strikethrough" } as const)[toggle[1] as "bold"];
         const now_ = looksOf(now.tabs[b.tab]).get(`${b.row}:${b.col}`);
         const on = ({ bold: now_?.b, italic: now_?.i, underline: now_?.u, strikethrough: now_?.s } as Record<string, number | undefined>)[key];
         reshape({ op: "format", tab, index: b.row, count: b.height, col: b.col, width: b.width, [key]: !on });
+      } else if (name.startsWith("clear-selection-") || name === "set-row-is-auto-height") {
+        if (!b) return true;
+        // a whole column or row selected means as far as the data goes
+        const rows = now.tabs[b.tab].rows;
+        const area = { tab, index: b.row, count: Math.max(1, Math.min(b.height, rows.length - b.row)), col: b.col, width: b.width };
+        if (name === "set-row-is-auto-height") adjust({ op: "autofit", name: "rows", ...area });
+        else if (name === "clear-selection-format") reshape({ op: "clear_format", ...area });
+        else ask.current.confirm("Clear the values and the formatting of the selected cells in the Google Sheet?", { title: "Clear all?", action: "Clear all", danger: true })
+          .then((ok) => { if (ok) reshape({ op: "clear_all", ...area }); });
       } else if (insert && b) {
         const rows = insert[1] === "rows", after = insert[2] === "after" || insert[2] === "right";
         const start = rows ? b.row : b.col, size = rows ? b.height : b.width;
@@ -518,6 +552,20 @@ export default function SheetGrid({ fileId }: { fileId: string }) {
       fx.addEvent(fx.Event.SheetEditStarted, () => { editing.current = true; }),
       fx.addEvent(fx.Event.SheetEditEnded, () => { editing.current = false; }),
       // Every change of values ends here: typing, Delete, paste, fill, find and replace, undo and redo.
+      // sizes and frozen rows: the grid has made the change, now Google is told
+      fx.addEvent(fx.Event.CommandExecuted, (e: any) => {
+        if (applying.current || e.params?.unitId !== unit || !latest.current!.can_restructure) return;
+        const resized = /^sheet\.mutation\.set-worksheet-(col-width|row-height)$/.exec(e.id);
+        if (!resized && e.id !== "sheet.mutation.set-frozen") return;
+        const tab = latest.current!.tabs[tabNo(e.params.subUnitId)]?.title;
+        if (!resized) { adjust({ op: "freeze", tab, index: Math.max(0, e.params.ySplit ?? 0), col: Math.max(0, e.params.xSplit ?? 0) }); return; }
+        const cols = resized[1] === "col-width", ws = fx.getActiveWorkbook().getSheetBySheetId(e.params.subUnitId);
+        const sizes: Record<number, number> = {};
+        for (const range of e.params.ranges ?? [])
+          for (let i = cols ? range.startColumn : range.startRow; i <= (cols ? range.endColumn : range.endRow) && Object.keys(sizes).length < 1000; i++)
+            sizes[i] = Math.round(cols ? ws.getColumnWidth(i) : ws.getRowHeight(i));
+        if (Object.keys(sizes).length) adjust({ op: "resize", name: cols ? "cols" : "rows", tab, sizes });
+      }),
       fx.addEvent(fx.Event.CommandExecuted, (e: any) => {
         if (applying.current || e.id !== "sheet.mutation.set-range-values" || e.params.unitId !== unit) return;
         const tab = tabNo(e.params.subUnitId);
@@ -586,11 +634,12 @@ export default function SheetGrid({ fileId }: { fileId: string }) {
       window.removeEventListener("paste", pasted, true);
       listeners.forEach((l: any) => l.dispose());
       noCalc.dispose();
+      unwatch();
       grid.current = null;
       // Univer draws with its own React root, which may not be taken down while ours is rendering
       setTimeout(() => { univer.dispose(); box.remove(); });
     };
-  }, [ready, build, fileId, paint, send, reshape]);
+  }, [ready, build, fileId, paint, send, reshape, adjust]);
 
   // leaving with a save still on its way would lose it
   useEffect(() => {

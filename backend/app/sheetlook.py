@@ -131,6 +131,29 @@ def request(op: str, sid: int, body, tab: dict) -> tuple[list[dict], str]:
         return repeat({"userEnteredFormat": f}, ",".join(fields)), f"{where} formatted"
     if op == "clear_format":
         return repeat({}, "userEnteredFormat"), f"{where} formatting cleared"
+    if op == "clear_all":
+        return repeat({}, "userEnteredFormat,userEnteredValue"), f"{where} cleared, values and formatting"
+    if op in ("resize", "autofit"):
+        kind = {"rows": "ROWS", "cols": "COLUMNS"}.get(body.name)
+        if not kind:
+            raise HTTPException(400, "Rows or columns?")
+        noun = "row heights" if kind == "ROWS" else "column widths"
+        if op == "autofit":
+            start = body.index if kind == "ROWS" else body.col
+            span = {"sheetId": sid, "dimension": kind, "startIndex": start,
+                    "endIndex": start + (body.count if kind == "ROWS" else body.width)}
+            return [{"autoResizeDimensions": {"dimensions": span}}], f"{tab['title']}: {noun} fitted to the data"
+        if not body.sizes or any(not (0 <= i < 100_000 and 2 <= px <= 2000) for i, px in body.sizes.items()):
+            raise HTTPException(400, "That size is not possible")
+        runs = []                                   # neighbours of one size go together
+        for i, px in sorted(body.sizes.items()):
+            if runs and runs[-1][1] == i and runs[-1][2] == px:
+                runs[-1][1] = i + 1
+            else:
+                runs.append([i, i + 1, px])
+        return [{"updateDimensionProperties": {"range": {"sheetId": sid, "dimension": kind, "startIndex": a, "endIndex": b},
+                                               "properties": {"pixelSize": px}, "fields": "pixelSize"}}
+                for a, b, px in runs], f"{tab['title']}: {noun} changed"
     if op == "borders":
         line = {"style": "SOLID" if body.name != "none" else "NONE"}
         edges = ("top", "bottom", "left", "right") + (("innerHorizontal", "innerVertical") if body.name != "outer" else ())
@@ -196,4 +219,4 @@ def _a1(row: int, col: int) -> str:
 
 
 OPS = ("format", "clear_format", "borders", "merge", "unmerge", "sort", "freeze", "checkbox", "dropdown",
-       "no_validation", "dedupe", "split", "highlight", "clear_highlights")
+       "no_validation", "dedupe", "split", "highlight", "clear_highlights", "clear_all", "resize", "autofit")

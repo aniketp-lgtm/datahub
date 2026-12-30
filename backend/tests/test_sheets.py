@@ -71,7 +71,7 @@ class FakeGoogle:
     def _change(self, request):
         (kind, r), = request.items()
         if kind in ("repeatCell", "updateBorders", "mergeCells", "unmergeCells", "sortRange", "setDataValidation",
-                    "deleteDuplicates", "textToColumns", "addConditionalFormatRule", "deleteConditionalFormatRule") \
+                    "deleteDuplicates", "textToColumns", "updateDimensionProperties", "autoResizeDimensions", "addConditionalFormatRule", "deleteConditionalFormatRule") \
                 or (kind == "updateSheetProperties" and r["fields"].startswith("gridProperties")):
             self.calls.append((kind, r))
             return

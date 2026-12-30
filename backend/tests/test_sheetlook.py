@@ -29,3 +29,18 @@ def test_formatting_goes_to_google_and_cannot_lose_values(w, google):
     assert do("highlight", name="equals", values=["=IMPORTDATA(A1)"], background="#00ff00").status_code == 400
     assert do("format").status_code == 400
     assert layout(w.emp2, fid, "format", bold=True).status_code == 403
+
+
+def test_sizes_and_clearing_from_the_right_click_menu(w, google):
+    from tests.test_sheets import FakeGoogle
+    fid = link(w).json()["id"]
+    r = layout(w.admin, fid, "resize", name="cols", sizes={"0": 150, "1": 150, "3": 80}, rev=0)   # an old copy is fine here
+    assert r.status_code == 200
+    spans = [(c[1]["range"]["startIndex"], c[1]["range"]["endIndex"], c[1]["properties"]["pixelSize"]) for c in FakeGoogle.calls[-2:]]
+    assert spans == [(0, 2, 150), (3, 4, 80)]
+    assert layout(w.admin, fid, "resize", name="rows", sizes={"0": 1}).status_code == 400
+    assert layout(w.admin, fid, "autofit", name="rows", index=0, count=2).status_code == 200
+    assert layout(w.admin, fid, "clear_all", index=0, col=0).status_code == 200
+    assert FakeGoogle.calls[-1][1]["fields"] == "userEnteredFormat,userEnteredValue"
+    assert layout(w.emp2, fid, "resize", name="cols", sizes={"0": 150}).status_code == 403
+    assert layout(w.admin, fid, "insert_rows", index=0, count=5000).status_code == 400

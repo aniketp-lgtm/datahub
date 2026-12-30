@@ -14,7 +14,7 @@ export default function SheetTools({ canChange, block, filter, apply }: Props) {
     if (!b) { toast("Select some cells first."); return; }
     const change = await make(b);
     // a whole row or column selected means as far as the data goes
-    if (change) apply({ tab: b.tab, index: b.row, count: Math.max(1, Math.min(b.height, Math.max(b.rows - b.row, 1), 1000)), col: b.col, width: b.width, ...change });
+    if (change) apply({ tab: b.tab, index: b.row, count: Math.max(1, Math.min(b.height, Math.max(b.rows - b.row, 1))), col: b.col, width: b.width, ...change });
   };
   const format = (change: Record<string, unknown>) => on(() => ({ op: "format", ...change }));
   const toggle = (key: string, short: "b" | "i" | "u" | "s") => on((b) => ({ op: "format", [key]: !b.style?.[short] }));

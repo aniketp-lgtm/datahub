@@ -67,7 +67,7 @@ class LayoutIn(BaseModel):
     rev: int                                  # the copy the person was looking at
     tab: str = ""
     index: int = Field(default=0, ge=0, lt=sheetlink.MAX_ROWS + 1)   # first row or column; a tab's new place
-    count: int = Field(default=1, ge=1, le=1000)
+    count: int = Field(default=1, ge=1, le=sheetlink.MAX_ROWS)
     to: int = Field(default=0, ge=0, lt=sheetlink.MAX_ROWS + 1)      # moving: put before this one
     name: str = Field(default="", max_length=100)
     color: str = Field(default="", pattern="^(#[0-9a-fA-F]{6})?$")
@@ -87,6 +87,7 @@ class LayoutIn(BaseModel):
     valign: str = Field(default="", pattern="^(TOP|MIDDLE|BOTTOM)?$")
     number: str = Field(default="", pattern="^(plain|number|percent|currency|date|text)?$")
     values: list[str] = Field(default_factory=list, max_length=200)
+    sizes: dict[int, int] = Field(default_factory=dict, max_length=1000)   # resizing: row or column -> pixels
 
 
 def _layout_request(body: LayoutIn, ids: dict[str, int], tabs: list[dict]) -> tuple[dict, str]:
@@ -125,6 +126,8 @@ def _layout_request(body: LayoutIn, ids: dict[str, int], tabs: list[dict]) -> tu
         rgb = {k: int(body.color[i:i + 2], 16) / 255 for k, i in (("red", 1), ("green", 3), ("blue", 5))} if body.color else None
         return update({"tabColorStyle": {"rgbColor": rgb}} if rgb else {}, "tabColorStyle"), f"tab “{body.tab}” colour changed"
 
+    if body.op.startswith(("insert_", "move_")) and body.count > 1000:
+        raise HTTPException(400, "At most 1,000 at a time")
     what, kind = body.op.split("_")[0], "ROWS" if body.op.endswith("rows") else "COLUMNS"
     span = {"sheetId": sid, "dimension": kind, "startIndex": body.index, "endIndex": body.index + body.count}
     noun = f"{body.count} {'row' if kind == 'ROWS' else 'column'}{'s' if body.count > 1 else ''}"
@@ -405,11 +408,12 @@ def change_layout(file_id: uuid.UUID, body: LayoutIn, user: User = Depends(curre
     try:
         client = sheetlink.make_client(link.sheet_id)
         sheetlink.refresh(db, link, client)
-        if link.rev != body.rev:
+        # sizes and frozen rows can't destroy anything, so they need not wait for the newest copy
+        if link.rev != body.rev and body.op not in ("resize", "autofit", "freeze"):
             db.commit()                        # keep the newer copy, so the person can look and try again
             raise HTTPException(409, "The sheet changed while you were looking at it. Nothing was done: check and try again.")
         request, words = _layout_request(body, client.tabs(), link.data["tabs"])
-        if body.op.startswith("delete_") or body.op in ("sort", "dedupe", "split", "merge"):
+        if body.op.startswith("delete_") or body.op in ("sort", "dedupe", "split", "merge", "clear_all"):
             sheettrack.snapshot(db, client, link, user, f"before: {words}", always=True)
         client.change_layout(*(request if isinstance(request, list) else [request]))
         sheettrack.follow(db, f.id, body)
