@@ -46,7 +46,7 @@ export default function Records() {
 export type MasterView = "people" | "companies" | "firmographics" | "messages";
 
 /** The searchable table. `mode` "master" shows the project's master sheet (merged, view-only) instead of one of its spreadsheets. */
-export function RecordsPanel({ projectId, projects = "", mode, view = "people", refresh = 0, onLoaded }: { projectId: string; projects?: string; mode: "records" | "master"; view?: MasterView; refresh?: number; onLoaded?: (d: Info) => void }) {
+export function RecordsPanel({ projectId, projects = "", mode, view = "people", refresh = 0, onLoaded, asked = null, onAsked }: { projectId: string; projects?: string; mode: "records" | "master"; view?: MasterView; refresh?: number; onLoaded?: (d: Info) => void; asked?: { q: string; filters: any[]; groups: any[] } | null; onAsked?: () => void }) {
   const { toast, me } = useApp();
   const master = mode === "master";
   const base = projects ? "/master/combined" : `/projects/${projectId}/${master ? "master" : "records"}`;
@@ -80,6 +80,17 @@ export function RecordsPanel({ projectId, projects = "", mode, view = "people", 
 
   useEffect(() => { const t = setTimeout(() => setSent(search), 250); return () => clearTimeout(t); }, [search]);
   useEffect(() => { setFilters([]); setSorts([]); setMenu(null); setSearch(NO_SEARCH); setSent(NO_SEARCH); setGroups([]); setFinding(false); setFindText(""); setHighlights([]); setGroupBy(null); setCollapsed([]); setInsight(null); }, [d?.file?.id, view]);
+  useEffect(() => {   // the Ask box's filters replace the table's, once its columns are known (and after the reset above)
+    if (!asked || !d?.file) return;
+    const at = (name: string) => d.columns.find((c) => c.name === name)?.i;
+    const known = (list: any[]) => list.flatMap((x) => (at(x.col) === undefined ? [] : [{ ...x, col: at(x.col)! }]));
+    setFilters(known(asked.filters) as Filter[]);
+    setGroups(asked.groups.map((g) => ({ join: g.join, rules: known(g.rules) })) as Group[]);
+    setGroupsJoin("and"); setSorts([]); setGroupBy(null); setCollapsed([]); setFinding(false); setFindText("");
+    const next = { ...NO_SEARCH, q: asked.q };
+    setSearch(next); setSent(next);
+    onAsked?.();
+  }, [asked, d?.file?.id]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {   // the browser's own find cannot see rows that are not drawn, so this one takes its place
     const press = (e: KeyboardEvent) => { if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "f") { e.preventDefault(); setFinding(true); document.querySelector<HTMLInputElement>('[aria-label="Find in table"]')?.select(); } };
     window.addEventListener("keydown", press);

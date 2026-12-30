@@ -9,11 +9,11 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import delete, select
 
-from . import audit
+from . import ask, audit
 from .config import get_settings
 from .db import SessionLocal
 from .models import File, Folder, Project, User, now
-from .routers import access, admin, settings as settings_router, privacy as privacy_router, audit as audit_router, auth, contacts, dashboard, downloads, duplicates, explorer, files, folders, notifications, projects, registers, sheets, sheet_extras, searches, records, master, views, notes
+from .routers import access, admin, settings as settings_router, privacy as privacy_router, audit as audit_router, auth, contacts, dashboard, downloads, duplicates, explorer, files, folders, notifications, projects, registers, sheets, sheet_extras, searches, records, master, views, notes, ask as ask_router
 from .records import TooMany
 from .security import hash_password
 
@@ -147,11 +147,12 @@ def health():
 def public_config():
     s = get_settings()
     return {"test_mode": s.test_mode, "max_upload_mb": s.max_upload_mb,
-            "temporary_storage": s.storage_backend != "s3"}
+            "temporary_storage": s.storage_backend != "s3",
+            "ask": ask.enabled()}
 
 
 for r in (auth.router, admin.router, projects.router, access.router, files.router, folders.router,
-          duplicates.router, contacts.router, notifications.router, registers.router, sheets.router, sheet_extras.router, audit_router.router, settings_router.router, privacy_router.router, explorer.router, dashboard.router, searches.router, downloads.router, records.router, views.router, notes.router, master.router):
+          duplicates.router, contacts.router, notifications.router, registers.router, sheets.router, sheet_extras.router, audit_router.router, settings_router.router, privacy_router.router, explorer.router, dashboard.router, searches.router, downloads.router, records.router, views.router, notes.router, master.router, ask_router.router):
     app.include_router(r)
 
 # The built website (frontend/dist) is served by the same service.

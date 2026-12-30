@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { api, ApiError, day } from "../api";
 import { Status, useApp, useLoad } from "../ctx";
+import AskBox, { Asked } from "../AskBox";
 import ProjectPicker from "../ProjectPicker";
 import { Info, MasterView, RecordsPanel } from "./Records";
 
@@ -35,6 +36,8 @@ export default function MasterSheets() {
   const [showMap, setShowMap] = useState(false);
   const [view, setView] = useState<MasterView>("people");
   useEffect(() => { if (!chosen.length && list.data?.length) setChosen([list.data.some((e) => e.id === wanted) ? wanted! : list.data[0].id]); }, [list.data, chosen.length, wanted]);
+  const [asked, setAsked] = useState<Asked | null>(null);       // an answer's filters, waiting to be put on the table
+  const canAsk = useLoad<{ ask: boolean }>(() => api("/config"), []).data?.ask;
   const cur = list.data?.find((e) => e.id === pid);
   const m = info?.master;
 
@@ -69,7 +72,7 @@ export default function MasterSheets() {
         <div>
           <div className="sub" style={{ margin: 0 }}>Every spreadsheet and tab of a project, merged into one table. Repeated people are combined, and every message is kept. The original spreadsheets are not changed.</div>
         </div>
-        <ProjectPicker items={list.data} chosen={chosen} onChoose={(ids) => { if (ids.join() !== chosen.join()) { setChosen(ids); setInfo(null); setView("people"); setShowMap(false); } }} />
+        <ProjectPicker items={list.data} chosen={chosen} onChoose={(ids) => { if (ids.join() !== chosen.join()) { setChosen(ids); setInfo(null); setAsked(null); setView("people"); setShowMap(false); } }} />
       </div>
 
       {wanted && !list.data.some((e) => e.id === wanted) && <div className="banner">That project has no spreadsheet yet, so it has no master sheet. Another project is shown.</div>}
@@ -130,14 +133,16 @@ export default function MasterSheets() {
 
       {m?.built && (m.companies > 0 || m.messages > 0) && (
         <div className="seg" style={{ alignSelf: "flex-start" }}>
-          <button className={view === "people" ? "on" : ""} onClick={() => setView("people")}>People ({m.prospects.toLocaleString()})</button>
-          {m.companies > 0 && <button className={view === "companies" ? "on" : ""} onClick={() => setView("companies")}>Companies ({m.companies.toLocaleString()})</button>}
-          {m.companies > 0 && <button className={view === "firmographics" ? "on" : ""} onClick={() => setView("firmographics")}>Firmographics ({m.companies.toLocaleString()})</button>}
-          {m.messages > 0 && <button className={view === "messages" ? "on" : ""} onClick={() => setView("messages")}>Messages ({m.messages.toLocaleString()})</button>}
+          <button className={view === "people" ? "on" : ""} onClick={() => { setAsked(null); setView("people"); }}>People ({m.prospects.toLocaleString()})</button>
+          {m.companies > 0 && <button className={view === "companies" ? "on" : ""} onClick={() => { setAsked(null); setView("companies"); }}>Companies ({m.companies.toLocaleString()})</button>}
+          {m.companies > 0 && <button className={view === "firmographics" ? "on" : ""} onClick={() => { setAsked(null); setView("firmographics"); }}>Firmographics ({m.companies.toLocaleString()})</button>}
+          {m.messages > 0 && <button className={view === "messages" ? "on" : ""} onClick={() => { setAsked(null); setView("messages"); }}>Messages ({m.messages.toLocaleString()})</button>}
         </div>
       )}
 
-      {(pid || many) && <RecordsPanel key={`${pid || many}-${view}`} refresh={key} projectId={pid} projects={many} mode="master" view={view} onLoaded={setInfo} />}
+      {canAsk && m?.built && <AskBox projects={chosen} onAnswer={(a) => { setAsked(a); setView(a.view); }} />}
+
+      {(pid || many) && <RecordsPanel key={`${pid || many}-${view}`} refresh={key} projectId={pid} projects={many} mode="master" view={view} onLoaded={setInfo} asked={asked?.view === view ? asked.state : null} onAsked={() => setAsked(null)} />}
     </div>
   );
 }
