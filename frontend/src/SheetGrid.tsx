@@ -12,14 +12,15 @@ import "@univerjs/preset-sheets-find-replace/lib/index.css";
 import { api, when } from "./api";
 import { useApp } from "./ctx";
 import { copyInside, heldText, MARK } from "./guard";
+import { shiftFormula } from "./formulaRefs";
 
-type Tab = { title: string; rows: string[][]; formulas: [number, number][]; color?: string };
+type Tab = { title: string; rows: string[][]; formulas: [number, number, string?][]; errors?: [number, number, string][]; color?: string };
 type Sheet = { title: string; url: string; rev: number; synced_at: string | null; error: string; tabs: Tab[]; can_edit: boolean; can_restructure: boolean };
 type Change = { row: number; col: number; expected: string; value: string };
 
 const REFRESH_MS = 10000;
 const COPY_ROWS = 1000;
-const FORMULA_NOTE = "Formulas cannot be entered or changed from DataHub yet.";
+const LOCKED_NOTE = "This formula has not been read yet. Press Refresh now.";
 const NOT_YET = "Not available in DataHub yet.";
 // Commands that change something DataHub does not save yet (layout, formatting, tabs).
 const UNSAVED = /^sheets?\.(command|operation)\.(insert|remove|delete|move-(rows|cols|range)|add-|merge|copy-sheet|hide|apply-format|set-range-(?!values)|set-worksheet-(hidden|show)|set-tab-color|set-border|set-style|set-(horizontal|vertical|text)-|paste-(format|col-width|besides)|text-to-number|split|reorder|sort|numfmt|clear-selection-format|.*protection|.*permission)|^sheet\.command\.(add-worksheet-merge|remove-worksheet-merge)/;
@@ -30,7 +31,10 @@ const LAYOUT_MENUS = ["insert-multi-rows-above", "insert-multi-rows-after", "ins
 const STYLES = { t: { n: { pattern: "@@@" } }, n: { n: { pattern: "@@@" }, ht: 3 } };   // text, and text that reads as a number
 const isNumber = (v: string) => /^[-+(]?[$€£₹]?\d[\d,]*(\.\d+)?%?\)?$/.test(v.trim());
 // Every cell is text, so what is typed is kept exactly ("0098" stays "0098", "13/02" never becomes a date).
-const cell = (v: string) => ({ v, t: 1, s: isNumber(v) ? "n" : "t", p: null, f: null, si: null });   // nulls wipe rich text and formulas
+// `v` is what the cell shows (for a formula, Google's result) and `f` its formula. The grid never calculates.
+const cell = (v: string, f: string | null = null) => ({ v, t: 1, s: isNumber(v) ? "n" : "t", p: null, f, si: null });
+const shownAt = (tab: Tab, r: number, c: number) => tab.rows[r]?.[c] ?? "";
+const formulasOf = (tab: Tab) => new Map(tab.formulas.map(([r, c, f]) => [`${r}:${c}`, f ?? ""]));
 
 function workbookOf(id: string, sheet: Sheet) {
   const sheets: Record<string, object> = {};
@@ -38,9 +42,10 @@ function workbookOf(id: string, sheet: Sheet) {
     const width = Math.max(0, ...tab.rows.map((r) => r.length));
     const rowCount = Math.max(tab.rows.length + 100, 200), columnCount = Math.max(width + 5, 26);
     const cellData: Record<number, Record<number, object>> = {};
+    const formulas = formulasOf(tab);
     for (let r = 0; r < rowCount; r++) {
       cellData[r] = {};
-      for (let c = 0; c < columnCount; c++) cellData[r][c] = cell(tab.rows[r]?.[c] ?? "");
+      for (let c = 0; c < columnCount; c++) cellData[r][c] = cell(shownAt(tab, r, c), formulas.get(`${r}:${c}`) || null);
     }
     const columnData = Object.fromEntries(Array.from({ length: width }, (_, c) => {
       const longest = Math.max(0, ...tab.rows.slice(0, 200).map((r) => (r[c] ?? "").length));
@@ -50,6 +55,7 @@ function workbookOf(id: string, sheet: Sheet) {
   });
   return { id, sheetOrder: sheet.tabs.map((_, i) => `s${i}`), styles: STYLES, sheets };
 }
+const columnName = (col: number) => { let s = "", n = col + 1; while (n) { s = String.fromCharCode(65 + ((n - 1) % 26)) + s; n = Math.floor((n - 1) / 26); } return s; };
 const shape = (s: Sheet) => s.tabs.map((t) => `${t.title}\u0001${t.color ?? ""}`).join("\u0000");
 
 export default function SheetGrid({ fileId }: { fileId: string }) {
@@ -73,11 +79,12 @@ export default function SheetGrid({ fileId }: { fileId: string }) {
   ask.current = { toast, confirm };
 
   /** Puts a value in the grid without it counting as an edit (and without an undo step). */
-  const paint = useCallback((tab: number, cells: { row: number; col: number; value: string }[]) => {
+  const paint = useCallback((tab: number, cells: { row: number; col: number }[]) => {
     const g = grid.current;
     if (!g || !cells.length) return;
     const cellValue: Record<number, Record<number, object>> = {};
-    for (const c of cells) (cellValue[c.row] ??= {})[c.col] = cell(c.value);
+    const now = latest.current!.tabs[tab], formulas = formulasOf(now);
+    for (const c of cells) (cellValue[c.row] ??= {})[c.col] = cell(shownAt(now, c.row, c.col), formulas.get(`${c.row}:${c.col}`) || null);
     applying.current = true;
     try { g.api.syncExecuteCommand("sheet.mutation.set-range-values", { unitId: g.unit, subUnitId: `s${tab}`, cellValue }); }
     finally { applying.current = false; }
@@ -99,12 +106,18 @@ export default function SheetGrid({ fileId }: { fileId: string }) {
     }
     let others = false;
     s.tabs.forEach((tab, i) => {
-      const was = old.tabs[i].rows, changes: { row: number; col: number; value: string }[] = [];
-      for (let r = 0; r < Math.max(tab.rows.length, was.length); r++)
-        for (let c = 0; c < Math.max(tab.rows[r]?.length ?? 0, was[r]?.length ?? 0); c++)
-          if ((tab.rows[r]?.[c] ?? "") !== (was[r]?.[c] ?? "")) changes.push({ row: r, col: c, value: tab.rows[r]?.[c] ?? "" });
+      const was = old.tabs[i], changes: { row: number; col: number }[] = [];
+      const before = formulasOf(was), after = formulasOf(tab);
+      for (let r = 0; r < Math.max(tab.rows.length, was.rows.length); r++)
+        for (let c = 0; c < Math.max(tab.rows[r]?.length ?? 0, was.rows[r]?.length ?? 0); c++) {
+          const f0 = before.get(`${r}:${c}`), f1 = after.get(`${r}:${c}`);
+          const shown = shownAt(tab, r, c) !== shownAt(was, r, c);
+          if (!shown && f0 === f1) continue;
+          changes.push({ row: r, col: c });
+          // a formula's result moving on is not somebody's edit
+          others ||= (f0 ?? "").toLowerCase() !== (f1 ?? "").toLowerCase() || (f1 === undefined && shown);
+        }
       paint(i, changes);
-      others ||= changes.length > 0;
     });
     if (others) g.clearUndo();   // undo must never take back what someone else did
   }, [paint]);
@@ -135,6 +148,7 @@ export default function SheetGrid({ fileId }: { fileId: string }) {
     while (unsent.current.size) {
       const [title, cells] = unsent.current.entries().next().value!;
       const batch = [...cells.entries()];
+      const cellsSent = new Set(batch.map(([key]) => key));
       try {
         const s = await api<Sheet>(`/files/${fileId}/sheet/edit`, { method: "POST", json: { tab: title, cells: batch.map(([, c]) => c) } });
         setNotice("");
@@ -145,7 +159,12 @@ export default function SheetGrid({ fileId }: { fileId: string }) {
         }
         if (!cells.size) unsent.current.delete(title);
         count();
-        if (!pending.current) take(s);
+        if (!pending.current) {
+          take(s);
+          const tab = s.tabs.find((t) => t.title === title);
+          const wrong = tab?.errors?.find(([r, c]) => cellsSent.has(`${r}:${c}`));
+          if (wrong) setNotice(`${columnName(wrong[1])}${wrong[0] + 1}: ${wrong[2] || "the formula has an error."}`);
+        }
       } catch (e) {
         const message = (e as Error).message;
         if (/limiting requests/i.test(message)) {
@@ -167,16 +186,21 @@ export default function SheetGrid({ fileId }: { fileId: string }) {
   const send = useCallback((tab: number, changes: Change[]) => {
     const now = latest.current!, title = now.tabs[tab].title;
     const rows = now.tabs[tab].rows.map((r) => [...r]);
+    const formulas = formulasOf(now.tabs[tab]);
     const cells = unsent.current.get(title) ?? new Map<string, Change>();
     for (const c of changes) {
       while (rows.length <= c.row) rows.push([]);
       while (rows[c.row].length <= c.col) rows[c.row].push("");
-      rows[c.row][c.col] = c.value;
+      const isFormula = c.value.startsWith("=");
+      rows[c.row][c.col] = isFormula ? "…" : c.value;      // Google's result arrives with the save
+      if (isFormula) formulas.set(`${c.row}:${c.col}`, c.value);
+      else formulas.delete(`${c.row}:${c.col}`);
       const key = `${c.row}:${c.col}`, waiting = cells.get(key);
       cells.set(key, waiting ? { ...c, expected: waiting.expected } : c);
     }
     unsent.current.set(title, cells);
-    latest.current = { ...now, tabs: now.tabs.map((t, i) => (i === tab ? { ...t, rows } : t)) };
+    const list = [...formulas].map(([key, f]) => [...key.split(":").map(Number), f] as [number, number, string]);
+    latest.current = { ...now, tabs: now.tabs.map((t, i) => (i === tab ? { ...t, rows, formulas: list } : t)) };
     count();
     flush();
   }, [count, flush]);
@@ -219,6 +243,8 @@ export default function SheetGrid({ fileId }: { fileId: string }) {
     const fx = univerAPI as any;
     const unit = `file-${fileId}-${build}`;
     const start = latest.current!;
+    // The grid's own calculator stays off: what formulas show is what Google worked out.
+    const noCalc = fx.addEvent(fx.Event.BeforeCommandExecute, (e: any) => { if (e.id === "formula.mutation.set-formula-calculation-start") e.cancel = true; });
     applying.current = true;
     const book = fx.createWorkbook(workbookOf(unit, start));
     if (!start.can_edit) book.setEditable?.(false);
@@ -230,8 +256,11 @@ export default function SheetGrid({ fileId }: { fileId: string }) {
     editing.current = false;
 
     const tabNo = (subUnit: string) => Number(subUnit.slice(1));
-    const isFormula = (tab: number, row: number, col: number) => latest.current!.tabs[tab].formulas.some(([r, c]) => r === row && c === col);
-    const textAt = (tab: number, row: number, col: number) => latest.current!.tabs[tab].rows[row]?.[col] ?? "";
+    const formulaAt = (tab: number, row: number, col: number) => latest.current!.tabs[tab].formulas.find(([r, c]) => r === row && c === col);
+    /** What the cell holds: its formula if it has one, else the value. */
+    const textAt = (tab: number, row: number, col: number) => formulaAt(tab, row, col)?.[2] || shownAt(latest.current!.tabs[tab], row, col);
+    // what was last copied here, so a paste can bring formulas along with their references moved
+    let memory: { text: string; row: number; col: number; holds: string[][]; cut: boolean } | null = null;
 
     const activeBlock = () => {
       const ws = fx.getActiveWorkbook()?.getActiveSheet();
@@ -245,14 +274,17 @@ export default function SheetGrid({ fileId }: { fileId: string }) {
       const filled = latest.current!.tabs[b.tab].rows.length;
       const height = Math.max(1, Math.min(b.height, filled - b.row));
       if (height > COPY_ROWS) { ask.current.toast(`Copy at most ${COPY_ROWS.toLocaleString()} rows at once.`); return; }
-      const lines = Array.from({ length: height }, (_, r) => Array.from({ length: b.width }, (_, c) => textAt(b.tab, b.row + r, b.col + c).replace(/[\t\n]+/g, " ")).join("\t"));
-      copyInside(lines.join("\n"));
+      const each = <T,>(of: (r: number, c: number) => T) => Array.from({ length: height }, (_, r) => Array.from({ length: b.width }, (_, c) => of(b.row + r, b.col + c)));
+      const text = each((r, c) => shownAt(latest.current!.tabs[b.tab], r, c).replace(/[\t\n]+/g, " ")).map((line) => line.join("\t")).join("\n");
+      memory = { text, row: b.row, col: b.col, holds: each((r, c) => textAt(b.tab, r, c)), cut };
+      copyInside(text);
       if (cut && latest.current!.can_edit) b.ws.getRange(b.row, b.col, height, b.width).setValues(Array.from({ length: height }, () => Array.from({ length: b.width }, () => cell(""))));
     };
     const paste = async (text: string) => {
       const b = activeBlock();
       if (!b || !latest.current!.can_edit || !text) return;
-      let values = text.replace(/\r/g, "").replace(/\n$/, "").split("\n").map((line) => line.split("\t"));
+      const own = memory?.text === text ? memory : null;
+      let values = own ? own.holds.map((r) => [...r]) : text.replace(/\r/g, "").replace(/\n$/, "").split("\n").map((line) => line.split("\t"));
       const wide = Math.max(...values.map((r) => r.length));
       values = values.map((r) => [...r, ...Array(wide - r.length).fill("")]);
       // one value pasted over a selected block fills the block
@@ -260,7 +292,10 @@ export default function SheetGrid({ fileId }: { fileId: string }) {
       const over = values.reduce((n, r, i) => n + r.filter((_, j) => textAt(b.tab, b.row + i, b.col + j) !== "").length, 0);
       if (values.length * values[0].length > 10000) { ask.current.toast("That is too much to paste at once."); return; }
       if (over > 1 && !(await ask.current.confirm(`This replaces ${over} filled cells.`, { title: "Paste over existing data?", action: "Paste" }))) return;
-      try { b.ws.getRange(b.row, b.col, values.length, values[0].length).setValues(values.map((r) => r.map(cell))); }
+      // copied formulas point the same number of cells away from where they land; cut ones keep pointing where they did
+      const height = own?.holds.length ?? 0, width = own?.holds[0].length ?? 0;
+      const moved = values.map((r, i) => r.map((v, j) => (own && !own.cut && v.startsWith("=") ? shiftFormula(v, b.row + i - (own.row + (i % height)), b.col + j - (own.col + (j % width))) : v)));
+      try { b.ws.getRange(b.row, b.col, moved.length, moved[0].length).setValues(moved.map((r) => r.map((v) => (v.startsWith("=") ? cell("…", v) : cell(v))))); }
       catch { ask.current.toast("That does not fit in the sheet from this cell."); }
     };
 
@@ -324,7 +359,7 @@ export default function SheetGrid({ fileId }: { fileId: string }) {
       }),
       fx.addEvent(fx.Event.BeforeSheetEditStart, (e: any) => {
         if (!latest.current!.can_edit) e.cancel = true;
-        else if (isFormula(tabNo(e.worksheet.getSheetId()), e.row, e.column)) { e.cancel = true; setNotice("This cell is calculated by a formula. " + FORMULA_NOTE); }
+        else if (formulaAt(tabNo(e.worksheet.getSheetId()), e.row, e.column)?.[2] === undefined && formulaAt(tabNo(e.worksheet.getSheetId()), e.row, e.column)) { e.cancel = true; setNotice(LOCKED_NOTE); }
       }),
       fx.addEvent(fx.Event.SheetEditStarted, () => { editing.current = true; }),
       fx.addEvent(fx.Event.SheetEditEnded, () => { editing.current = false; }),
@@ -332,19 +367,23 @@ export default function SheetGrid({ fileId }: { fileId: string }) {
       fx.addEvent(fx.Event.CommandExecuted, (e: any) => {
         if (applying.current || e.id !== "sheet.mutation.set-range-values" || e.params.unitId !== unit) return;
         const tab = tabNo(e.params.subUnitId);
-        const changes: Change[] = [], undone: { row: number; col: number; value: string }[] = [];
+        const changes: Change[] = [], again: { row: number; col: number }[] = [];
+        const ws = fx.getActiveWorkbook().getSheetBySheetId(e.params.subUnitId);
         for (const [r, line] of Object.entries<any>(e.params.cellValue ?? {}))
           for (const [c, data] of Object.entries<any>(line ?? {})) {
             const row = Number(r), col = Number(c);
-            if (data && !("v" in data) && !data.p && !data.f) continue;   // looks only
-            const value = !data ? "" : String(data.f ?? data.v ?? data.p?.body?.dataStream?.replace(/[\r\n]+$/, "") ?? "");
+            if (data && !("v" in data) && !data.p && !data.f && !data.si) continue;   // looks only
+            // a filled-down formula is shared between cells: the grid knows what each one reads as
+            const value = !data ? "" : data.f || data.si ? ws.getRange(row, col).getFormula()
+              : String(data.v ?? data.p?.body?.dataStream?.replace(/[\r\n]+$/, "") ?? "");
             const expected = textAt(tab, row, col);
-            if (value === expected) { undone.push({ row, col, value }); continue; }
-            if (!latest.current!.can_edit || value.startsWith("=") || isFormula(tab, row, col)) { undone.push({ row, col, value: expected }); setNotice(FORMULA_NOTE); continue; }
+            again.push({ row, col });
+            if (value === expected) continue;
+            if (!latest.current!.can_edit) continue;
             changes.push({ row, col, expected, value });
           }
         // after the command has finished: put right what was not accepted, and keep every cell plain text
-        queueMicrotask(() => paint(tab, [...undone, ...changes]));
+        queueMicrotask(() => paint(tab, again));
         if (changes.length) send(tab, changes);
       }),
     ];
@@ -376,6 +415,7 @@ export default function SheetGrid({ fileId }: { fileId: string }) {
       window.removeEventListener("keydown", keys, true);
       window.removeEventListener("paste", pasted, true);
       listeners.forEach((l: any) => l.dispose());
+      noCalc.dispose();
       grid.current = null;
       // Univer draws with its own React root, which may not be taken down while ours is rendering
       setTimeout(() => { univer.dispose(); box.remove(); });

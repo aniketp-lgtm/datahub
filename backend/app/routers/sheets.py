@@ -7,6 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .. import audit, sheetlink
+from .. import formulas
 from .. import permissions as perm
 from ..sheetutil import service_account_email, sheet_id_from
 from ..db import get_db
@@ -294,7 +295,7 @@ def paste_block(file_id: uuid.UUID, body: PasteIn, user: User = Depends(current_
         tab = next((t for t in client.read()[1] if t["title"] == body.tab), None)
         if tab is None:
             raise HTTPException(409, {"kind": "moved", "message": "That tab is no longer in the sheet. Refresh and try again."})
-        formulas = {(r, c) for r, c in tab["formulas"]}
+        formulas = {(f[0], f[1]) for f in tab["formulas"]}
         rows = tab["rows"]
         for i, line in enumerate(body.expected):
             for j, seen in enumerate(line):
@@ -317,10 +318,18 @@ def paste_block(file_id: uuid.UUID, body: PasteIn, user: User = Depends(current_
 def edit_cells(file_id: uuid.UUID, body: EditIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
     """Changes any set of cells in one tab. Nothing is written if one holds a formula or has changed since it was seen."""
     f, _ = _link(db, user, file_id, to_edit=True)
-    if any(c.value.strip().startswith("=") for c in body.cells):
-        raise HTTPException(400, "Formulas cannot be entered from DataHub yet.")
     try:
-        writes = [(c.row, c.col, sheetlink.pasted_value(c.value)) for c in body.cells]
+        writes = []
+        for c in body.cells:
+            if c.value.startswith("="):
+                why = formulas.problem(c.value)
+                if why:
+                    audit.log(db, user, "Refused: formula", project_id=f.project_id, file_id=f.id, detail=_short(c.value))
+                    db.commit()
+                    raise HTTPException(400, why)
+                writes.append((c.row, c.col, c.value))
+            else:
+                writes.append((c.row, c.col, sheetlink.pasted_value(c.value)))
     except sheetlink.SheetError as exc:
         raise HTTPException(400, str(exc))
     link = sheetlink.lock(db, f.id, wait=True)
@@ -329,13 +338,12 @@ def edit_cells(file_id: uuid.UUID, body: EditIn, user: User = Depends(current_us
         tab = next((t for t in client.read()[1] if t["title"] == body.tab), None)
         if tab is None:
             raise HTTPException(409, {"kind": "moved", "message": "That tab is no longer in the sheet. Refresh and try again."})
-        formulas = {(r, c) for r, c in tab["formulas"]}
+        held = {(x[0], x[1]): x[2] for x in tab["formulas"]}    # a formula cell is compared by its formula, not its result
         rows = tab["rows"]
         for c in body.cells:
             where = sheetlink.a1(c.row, c.col)
-            if (c.row, c.col) in formulas:
-                raise HTTPException(409, {"kind": "formula", "message": f"{where} holds a formula. Nothing was changed."})
-            if (str(rows[c.row][c.col]) if c.row < len(rows) and c.col < len(rows[c.row]) else "") != c.expected:
+            shown = str(rows[c.row][c.col]) if c.row < len(rows) and c.col < len(rows[c.row]) else ""
+            if held.get((c.row, c.col), shown) != c.expected:
                 raise HTTPException(409, {"kind": "changed", "message": f"{where} was changed by someone else, so your change was not saved. The sheet now shows theirs."})
         client.set_cells(body.tab, writes)
     except (sheetlink.SheetError, RegisterError) as exc:

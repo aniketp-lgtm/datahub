@@ -21,7 +21,7 @@ def test_a_whole_sheet_and_one_cell_each_cost_one_read():
     calls = []
     title, tabs = _client(GRID, calls).read()
     assert title == "Book" and calls == ["GET"]
-    assert tabs == [{"title": "A", "rows": [["Name", "Total"], [], ["Ada", "3"]], "formulas": [[2, 1]]},
+    assert tabs == [{"title": "A", "rows": [["Name", "Total"], [], ["Ada", "3"]], "formulas": [[2, 1, "=1+2"]]},
                     {"title": "Empty", "rows": [], "formulas": []}]
     one = {"sheets": [{"data": [{"rowData": [{"values": [{"formattedValue": "3", "userEnteredValue": {"formulaValue": "=1+2"}}]}]}]}]}
     assert _client(one, calls).cell("A", 0, 0) == ("3", True)
@@ -40,3 +40,10 @@ def test_automatic_refresh_stops_near_the_limit(monkeypatch):
 def test_tab_colour_is_read():
     answer = {"properties": {"title": "B"}, "sheets": [{"properties": {"title": "A", "tabColorStyle": {"rgbColor": {"red": 1, "blue": 0.2}}}, "data": [{}]}]}
     assert _client(answer, []).read()[1][0]["color"] == "#ff0033"
+
+
+def test_formula_text_and_errors_are_read():
+    answer = {"properties": {"title": "B"}, "sheets": [{"properties": {"title": "A"}, "data": [{"rowData": [{"values": [
+        {"formattedValue": "#REF!", "userEnteredValue": {"formulaValue": "=Z9"}, "effectiveValue": {"errorValue": {"message": "No such cell"}}}]}]}]}]}
+    tab = _client(answer, []).read()[1][0]
+    assert tab["formulas"] == [[0, 0, "=Z9"]] and tab["errors"] == [[0, 0, "No such cell"]]

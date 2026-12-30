@@ -60,7 +60,7 @@ class SheetClient(GoogleSheets):
     def _grid(self, **params) -> dict:
         """Title, tabs, shown values and formulas in one request (one read of Google's limit)."""
         fields = ("properties.title,sheets(properties(title,sheetType,tabColorStyle),"
-                  "data(rowData(values(formattedValue,userEnteredValue(formulaValue)))))")
+                  "data(rowData(values(formattedValue,userEnteredValue(formulaValue),effectiveValue(errorValue)))))")
         return self._call("GET", "", params={"fields": fields, **params})
 
     def read(self) -> tuple[str, list[dict]]:
@@ -70,13 +70,16 @@ class SheetClient(GoogleSheets):
         for sheet in got["sheets"]:
             if sheet["properties"].get("sheetType", "GRID") != "GRID":
                 continue                                        # a chart on its own tab has no cells
-            rows, formulas = [], []
+            rows, formulas, errors = [], [], []
             for r, row in enumerate((sheet.get("data") or [{}])[0].get("rowData", [])):
                 line = []
                 for c, cell in enumerate(row.get("values", [])):
                     line.append(cell.get("formattedValue", ""))
                     if "formulaValue" in cell.get("userEnteredValue", {}):
-                        formulas.append([r, c])
+                        formulas.append([r, c, cell["userEnteredValue"]["formulaValue"]])
+                        error = cell.get("effectiveValue", {}).get("errorValue")
+                        if error:
+                            errors.append([r, c, error.get("message", "")])
                 while line and line[-1] == "":                  # formatted but empty cells are not data
                     line.pop()
                 rows.append(line)
@@ -84,6 +87,8 @@ class SheetClient(GoogleSheets):
                 rows.pop()
             tab = {"title": sheet["properties"]["title"], "rows": rows, "formulas": formulas}
             rgb = sheet["properties"].get("tabColorStyle", {}).get("rgbColor")
+            if errors:
+                tab["errors"] = errors
             if rgb is not None:
                 tab["color"] = "#" + "".join(f"{round(rgb.get(k, 0) * 255):02x}" for k in ("red", "green", "blue"))
             tabs.append(tab)
@@ -159,8 +164,9 @@ def _tidy(tabs: list[dict]) -> list[dict]:
         cells += width * len(rows)
         if cells > MAX_CELLS:
             raise SheetError("This sheet is too large to keep a copy of (more than 300,000 cells).")
-        formulas = [[r, c] for r, c in t.get("formulas", []) if r < len(rows) and c < width]
+        formulas = [f for f in t.get("formulas", []) if f[0] < len(rows) and f[1] < width]
         out.append({"title": t["title"], "rows": rows, "formulas": formulas,
+                    **({"errors": t["errors"]} if t.get("errors") else {}),
                     **({"color": t["color"]} if t.get("color") else {})})
     return out
 
