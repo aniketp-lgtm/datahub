@@ -23,11 +23,12 @@ def process_file(file_id: uuid.UUID, resync: bool = False, quiet: bool = False) 
         f = db.get(File, file_id)
         if f is None or f.deleted_at is not None:
             return
-        # 1. Virus scan. Not available on the free test setup.
+        # 1. Virus scan. No scanner is connected: files pass only on the test setup or if the owner accepts that.
         if resync:
             pass
-        elif get_settings().test_mode:
-            audit.log(db, None, "Virus scan skipped (test mode)", project_id=f.project_id, file_id=f.id, detail=f.name)
+        elif get_settings().test_mode or get_settings().allow_unscanned_uploads:
+            why = "test mode" if get_settings().test_mode else "no scanner"
+            audit.log(db, None, f"Virus scan skipped ({why})", project_id=f.project_id, file_id=f.id, detail=f.name)
         else:
             f.status, f.status_note = "rejected", "No virus scanner is configured"
             audit.log(db, None, "File rejected", project_id=f.project_id, file_id=f.id, detail=f.status_note)

@@ -151,7 +151,8 @@ All settings are environment variables; see `backend/.env.example`. Secrets are 
 |---|---|
 | `DATABASE_URL` | PostgreSQL connection string |
 | `SECRET_KEY` | Signs login sessions and download links (Render generates it) |
-| `TEST_MODE` | `true` on the test setup. With `false`, uploads are rejected until a virus scanner is connected |
+| `TEST_MODE` | `true` on the test setup. With `false`, uploads are rejected unless `ALLOW_UNSCANNED_UPLOADS=true` |
+| `ALLOW_UNSCANNED_UPLOADS` | `true` accepts uploads without a virus scan (no scanner is built in). Each one is logged |
 | `COOKIE_SECURE` | `true` whenever the site is served over https |
 | `MAX_UPLOAD_MB` | Largest upload |
 | `STORAGE_BACKEND` | `local` (temporary) or `s3` |

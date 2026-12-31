@@ -12,6 +12,8 @@ class Settings(BaseSettings):
     # test_mode: background jobs run inside the API process, the virus scan is
     # skipped (and logged as skipped), verification links are shown to the admin.
     test_mode: bool = True
+    # outside test mode, uploads are refused unless this accepts them without a virus scan
+    allow_unscanned_uploads: bool = False
     cookie_secure: bool = False
     session_hours: int = 12
     verify_link_hours: int = 24
